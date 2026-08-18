@@ -1,44 +1,71 @@
-# Persistent state schema
+# Portable text state
 
-SQLite is private-but-non-secret and authoritative. Certificate and CRL bytes are public cryptographic objects and may be duplicated in SQLite and the publication tree. No key, passphrase, CSR containing secret data, request body, or PKCS#12 byte is stored.
+The application uses no SQL database. Its authoritative state is a small, human-inspectable, schema-versioned JSON document at `state/state.json`. At the expected rate of five or fewer certificate changes per year, rewriting and validating the whole snapshot is simpler and safer than maintaining a database.
 
-## Tables
+Certificate and CRL encodings are public cryptographic objects. They may appear as base64 DER inside the private-but-non-secret state snapshot and as PEM/DER in the public tree. No private key, passphrase, request body, CSR containing secret material, or PKCS#12 byte is stored.
 
-### `schema_migrations`
+## Directory
 
-`version INTEGER PRIMARY KEY`, `applied_at TEXT NOT NULL`.
+```text
+state/
+|-- state.json
+|-- audit.jsonl
+|-- .operation.lock
+`-- openssl-export/
+    |-- index.txt
+    |-- serial
+    `-- crlnumber
+```
 
-### `store_config`
+`state.json` is authoritative. `audit.jsonl` is append-only. The lock and OpenSSL files contain no secrets. OpenSSL files are generated views, not writable authorities.
 
-One row containing organization DN values, primary and backup publication hosts, current schema/profile version, initialization time, and test-mode flag. Hostnames are immutable after first issuance unless the operator performs an explicit migration/reissue plan because URLs are embedded in certificates.
+## Snapshot envelope
 
-### `ca_state`
+The top-level document contains:
 
-One row for each CA certificate: `ca_id`, certificate fingerprint, role, next serial, next CRL number, CRL validity days, and last-CRL timestamps. `next_serial` starts at hexadecimal `2000` for signer issuance, matching the manual. Allocation occurs inside `BEGIN IMMEDIATE`.
+- `schema_version`: state format version;
+- `revision`: monotonically increasing mutation number;
+- `checksum_sha256`: SHA-256 of canonical JSON with this field omitted;
+- `store_config`: organization DN, immutable publication hosts, initialization time, profile version, and test-mode flag;
+- `ca_state`: Root and Issuing CA certificate IDs, next serials, next CRL numbers, and CRL validity periods;
+- `certificates`: public encodings and parsed/indexed metadata;
+- `crls`: current and historical public CRL encodings and metadata;
+- `revocations`: effective UTC date, standard reason, first publishing CRL number, and certificate ID;
+- `next_ids`: monotonically increasing internal identifiers;
+- `publication_revision`: last state revision successfully written to the public tree.
 
-### `certificates`
+Certificate entries include role, signer role, subject fields, issuer fingerprint, serial, SHA-256 fingerprint, SKI/AKI, UTC validity, filename stem, optional superseded-certificate ID, creation time, and base64 DER. Unique fingerprint, filename, and `(issuer fingerprint, serial)` constraints are validated whenever the snapshot is loaded or saved.
 
-Stores certificate DER, generated public filenames, role, subject fields, issuer fingerprint, serial, fingerprints/key identifiers, validity, creation time, and supersession relationship. A unique `(issuer_fingerprint, serial_hex)` constraint prevents duplicate issuance. DER is the source for parsed display fields; selected fields are indexed for filtering.
+## Atomic mutation
 
-### `revocations`
+Each mutation:
 
-One row per revoked certificate with certificate ID, effective UTC time, standard reason, audit operation ID, and the CRL number that first published the revocation. Presence in this table—not file presence—is authoritative.
+1. acquires an exclusive lock on `.operation.lock`;
+2. loads, checksums, parses, and validates the complete snapshot;
+3. validates supplied key material and generates all new public cryptographic objects in memory;
+4. clones and mutates the state in memory, including counter allocation;
+5. validates uniqueness and referential invariants;
+6. canonicalizes and checksums the complete next snapshot;
+7. writes a uniquely named temporary snapshot in the state directory with mode `0600`;
+8. flushes the file, atomically replaces `state.json`, and flushes the directory;
+9. appends and flushes an allow-listed event to `audit.jsonl`;
+10. deterministically rebuilds public files and records their revision on the next mutation.
 
-### `crls`
+The same-filesystem atomic rename means readers observe either the old complete snapshot or the new complete snapshot, not a partial document. A public-rebuild failure does not erase a newly generated one-time private key response; it is reported prominently and can be corrected by rebuilding from state.
 
-Stores issuer fingerprint, CRL number, this/next-update times, DER bytes, publication filename, creation time, and a verification result. Historical CRLs remain available for audit/recovery; the highest verified CRL number is current.
+## Derived status and queries
 
-### `audit_events`
+The inventory is intentionally small, so filtering and sorting occur in memory. `revoked` overrides time-based status. Otherwise status is `expired`, `expiring soon`, or `valid` from UTC validity bounds. Parse or chain failures are displayed as `malformed/unknown` and are never silently classified as valid.
 
-Append-only allow-listed event data: UTC timestamp, operation, actor/session identifier, certificate serial/fingerprint when applicable, result code, and a small JSON object restricted to non-secret fields. It never accepts arbitrary request data.
+## Audit file
 
-## Derived status
+Each `audit.jsonl` line is a canonical JSON object containing only UTC timestamp, operation, actor/session identifier, certificate serial/fingerprint when applicable, result, state revision, and a small allow-listed details object. Arbitrary request data, private keys, passphrases, exception locals, and sensitive form values are prohibited.
 
-`revoked` overrides time-based status. Otherwise status is `expired`, `expiring soon`, or `valid` from UTC validity bounds and a configurable warning interval. Parse or chain failures are presented as `malformed/unknown` and never silently classified as valid.
+An audit append cannot be made atomically with the snapshot replacement. The snapshot therefore remains the operational authority. A startup audit check reports missing or out-of-order revision events without disabling recovery. This is preferable to making the audit log another mutable authority.
 
 ## Backup and recovery
 
-Back up the SQLite database, configuration, and public directory together after each successful mutation. The database is the authority for serial allocation and revocation. If the public directory is lost, it is rebuilt from SQLite. If SQLite is lost, public certificates and CRLs can reconstruct much of the inventory, but exact next-number and audit history cannot be guaranteed; production issuance must remain disabled until an administrator reviews and advances recovered counters.
+Back up `state.json`, `audit.jsonl`, and the public directory together after every operation. These are ordinary text/public files and can be copied without database tooling. The snapshot checksum detects accidental corruption.
 
-OpenSSL-compatible `index.txt`, `serial`, and `crlnumber` snapshots are generated from the database for inspection and recovery. They are exports, not writable authorities.
+If the public directory is lost, rebuild it deterministically from `state.json`. If `state.json` is lost, public certificates and CRLs can reconstruct most inventory, but exact next-number and audit history cannot be guaranteed; production issuance stays disabled until an administrator reviews recovered counters. OpenSSL-compatible exports provide an additional recovery aid but are not accepted as live state without an explicit import/recovery workflow.
 

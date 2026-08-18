@@ -29,11 +29,11 @@ The service is deliberately small:
 - FastAPI handles server-rendered administrative pages and form posts.
 - Jinja templates and a small local JavaScript file provide the UI; there are no third-party browser resources, service workers, analytics, or telemetry.
 - `cryptography` performs in-memory key generation, certificate issuance, PKCS#8/PKCS#12 serialization, and CRL signing.
-- SQLite contains public certificate bytes plus private-but-non-secret CA state. It is authoritative for serial allocation and revocation status.
+- A checksummed, schema-versioned `state.json` snapshot contains public certificate bytes plus private-but-non-secret CA state. It is authoritative for serial allocation and revocation status.
 - A configurable public directory contains only certificates, CRLs, fingerprints, checksums, status JSON, and static public pages.
 - OpenSSL is used as an independent verifier, never with a passphrase or private key in a command argument.
 
-Only one application process may mutate a given store. A process lock and SQLite `BEGIN IMMEDIATE` transactions serialize issuance, renewal, revocation, and CRL generation. Public output is generated from authoritative state and written atomically.
+Only one application process may mutate a given store. An exclusive process lock serializes issuance, renewal, revocation, and CRL generation. Each mutation builds and validates a complete new snapshot in memory, writes it to the same filesystem, flushes it, and atomically replaces `state.json`. Public output is regenerated from that snapshot. An append-only `audit.jsonl` records allow-listed non-secret events, and OpenSSL-compatible text files are generated exports.
 
 ## Secret lifecycle
 
@@ -58,11 +58,10 @@ Authentication uses a configured administrator username and an Argon2 password h
 ## Manual/specification tensions and resolutions
 
 1. **Offline Root versus web setup.** A general online web workflow would weaken the manual. Setup is therefore loopback-only, offline-capable, and disabled after initialization.
-2. **OpenSSL text database versus SQLite.** Two writable authorities would be unsafe. SQLite is authoritative as permitted by the prompt; OpenSSL-style index/serial/CRL-number snapshots are generated for inspection and disaster recovery but are not a second writable database.
+2. **OpenSSL text database versus application state.** Two writable authorities would be unsafe. A portable, checksummed JSON snapshot is authoritative; OpenSSL-style `index.txt`, `serial`, and `crlnumber` files are generated for inspection and disaster recovery but are not a second writable database.
 3. **One-time browser display versus guaranteed erasure.** `no-store`, no persistent browser storage, DOM clearing, and private-window guidance reduce exposure but cannot guarantee removal from browser or OS memory.
 4. **PKCS#12 download versus no secret files.** PKCS#12 is constructed in RAM and downloaded from the one-time response using a browser Blob only after explicit user action.
 5. **High-availability publication URLs.** The two locations are redundant alternatives; validators are not guaranteed to try them in order. The application checks that generated extensions contain both but does not claim failover semantics.
 6. **PDF acceptance.** The application can prove chain, signature, and revocation mechanics. It cannot make a private Root automatically trusted or determine legal/recipient acceptance.
 
 No certificate profile, hierarchy, algorithm, key usage, or publication path from the manual is silently changed.
-

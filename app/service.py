@@ -1,0 +1,630 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from app.config import Settings
+from app.crypto import (
+    CryptoOperationError,
+    IssuedSigner,
+    PKIIdentity,
+    SignerIdentity,
+    certificate_details,
+    certificate_from_record,
+    certificate_record,
+    certificate_signature_valid,
+    colon_hex,
+    create_crl,
+    crl_signature_valid,
+    generate_initial_pki,
+    issue_signer_certificate,
+    load_rsa_private_key,
+    require_matching_private_key,
+    slugify_role,
+    utc_now,
+    wipe,
+)
+from app.publication import PublicationBuilder, derived_status
+from app.state import StateError, StateStore, new_state
+
+
+class OperationError(RuntimeError):
+    """An administrator-safe service error."""
+
+
+@dataclass(frozen=True, slots=True)
+class SetupRequest:
+    identity: PKIIdentity
+    root_passphrase: bytearray
+    issuing_passphrase: bytearray
+
+
+@dataclass(frozen=True, slots=True)
+class IssueRequest:
+    signer: SignerIdentity
+    validity_days: int
+    issuing_key_pem: bytearray
+    issuing_key_passphrase: bytearray | None
+    output_key_passphrase: bytearray
+    pkcs12_passphrase: bytearray | None = None
+    supersedes_id: int | None = None
+    existing_signer_key_pem: bytearray | None = None
+    existing_signer_key_passphrase: bytearray | None = None
+
+
+@dataclass(slots=True)
+class OneTimeSecrets:
+    private_keys: dict[str, bytearray]
+    pkcs12_bytes: bytearray | None = None
+    certificate_id: int | None = None
+    certificate_fingerprint: str | None = None
+    certificate_serial: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    def wipe(self) -> None:
+        for value in self.private_keys.values():
+            wipe(value)
+        wipe(self.pkcs12_bytes)
+
+
+@dataclass(frozen=True, slots=True)
+class RevocationResult:
+    certificate_ids: tuple[int, ...]
+    crl_number: int
+    crl_fingerprint: str
+    warnings: tuple[str, ...] = ()
+
+
+class PKIService:
+    def __init__(self, settings: Settings):
+        settings.validate()
+        self.settings = settings
+        self.store = StateStore(settings.state_dir)
+        self.publisher = PublicationBuilder(settings.public_dir, settings.state_dir)
+
+    @property
+    def initialized(self) -> bool:
+        return self.store.exists
+
+    def setup(
+        self,
+        request: SetupRequest,
+        *,
+        root_key_size: int = 4096,
+        issuing_key_size: int = 4096,
+    ) -> OneTimeSecrets:
+        if not self.settings.enable_initial_setup:
+            raise OperationError("initial setup is disabled by configuration")
+        self._validate_identity(request.identity)
+        generated = None
+        try:
+            with self.store.operation_lock():
+                if self.store.exists:
+                    raise OperationError("the PKI store is already initialized")
+                generated = generate_initial_pki(
+                    request.identity,
+                    root_passphrase=request.root_passphrase,
+                    issuing_passphrase=request.issuing_passphrase,
+                    root_key_size=root_key_size,
+                    issuing_key_size=issuing_key_size,
+                )
+                if not certificate_signature_valid(
+                    generated.issuing_certificate, generated.root_certificate
+                ):
+                    raise OperationError("Issuing CA verification failed")
+                if not crl_signature_valid(generated.root_crl, generated.root_certificate):
+                    raise OperationError("initial Root CRL verification failed")
+                if not crl_signature_valid(generated.issuing_crl, generated.issuing_certificate):
+                    raise OperationError("initial Issuing CA CRL verification failed")
+
+                state = new_state(
+                    {
+                        "country": request.identity.country,
+                        "state_or_province": request.identity.state_or_province,
+                        "locality": request.identity.locality,
+                        "organization": request.identity.organization,
+                        "root_common_name": request.identity.root_common_name,
+                        "issuing_common_name": request.identity.issuing_common_name,
+                        "contact_email": request.identity.contact_email,
+                        "primary_host": request.identity.primary_host,
+                        "backup_host": request.identity.backup_host,
+                        "initialized_at": utc_now().isoformat(),
+                        "profile_version": 1,
+                        "test_mode": self.settings.test_mode,
+                    }
+                )
+                root_record = certificate_record(
+                    generated.root_certificate, role="root_ca", filename_stem="root-ca"
+                )
+                root_record.update(id=1, issuer_fingerprint=root_record["fingerprint_sha256"])
+                issuing_record = certificate_record(
+                    generated.issuing_certificate,
+                    role="issuing_ca",
+                    filename_stem="document-signing-ca",
+                )
+                issuing_record.update(id=2, issuer_fingerprint=root_record["fingerprint_sha256"])
+                state["certificates"] = [root_record, issuing_record]
+                state["next_ids"]["certificate"] = 3
+                state["ca_state"] = {
+                    "root_ca": {
+                        "certificate_id": 1,
+                        "next_serial": 0x1001,
+                        "next_crl_number": 0x1001,
+                        "crl_validity_days": 180,
+                    },
+                    "issuing_ca": {
+                        "certificate_id": 2,
+                        "next_serial": 0x2000,
+                        "next_crl_number": 0x2001,
+                        "crl_validity_days": 30,
+                    },
+                }
+                state["crls"] = [
+                    self._crl_record(1, 1, generated.root_crl),
+                    self._crl_record(2, 2, generated.issuing_crl),
+                ]
+                state["next_ids"]["crl"] = 3
+                state = self.store.create(state)
+                warnings = self._after_commit(
+                    state,
+                    operation="initial_setup",
+                    details={"profile": "manual-v1", "test_mode": self.settings.test_mode},
+                )
+                return OneTimeSecrets(
+                    private_keys={
+                        "root-ca-private-key.pem": generated.root_private_key_pem,
+                        "issuing-ca-private-key.pem": generated.issuing_private_key_pem,
+                    },
+                    warnings=warnings,
+                )
+        except (CryptoOperationError, StateError, OperationError) as exc:
+            if generated is not None:
+                wipe(generated.root_private_key_pem)
+                wipe(generated.issuing_private_key_pem)
+            if isinstance(exc, OperationError):
+                raise
+            raise OperationError(str(exc)) from exc
+        finally:
+            wipe(request.root_passphrase)
+            wipe(request.issuing_passphrase)
+
+    def issue_signer(self, request: IssueRequest) -> OneTimeSecrets:
+        self._validate_signer(request.signer)
+        issued: IssuedSigner | None = None
+        committed = False
+        try:
+            with self.store.operation_lock():
+                state = self.store.load()
+                root_row = self._one_role(state, "root_ca")
+                issuing_row = self._one_role(state, "issuing_ca")
+                root_cert = certificate_from_record(root_row)
+                issuing_cert = certificate_from_record(issuing_row)
+                issuing_key = load_rsa_private_key(
+                    request.issuing_key_pem, request.issuing_key_passphrase
+                )
+                require_matching_private_key(issuing_key, issuing_cert)
+                existing_key: rsa.RSAPrivateKey | None = None
+                if request.existing_signer_key_pem is not None:
+                    existing_key = load_rsa_private_key(
+                        request.existing_signer_key_pem,
+                        request.existing_signer_key_passphrase,
+                    )
+                if request.supersedes_id is not None:
+                    prior = self._certificate_by_id(state, request.supersedes_id)
+                    if prior["role"] != "signer":
+                        raise OperationError("renewal source must be a signer certificate")
+
+                ca_state = state["ca_state"]["issuing_ca"]
+                serial = int(ca_state["next_serial"])
+                issued = issue_signer_certificate(
+                    self._identity_from_state(state),
+                    request.signer,
+                    issuing_certificate=issuing_cert,
+                    issuing_private_key=issuing_key,
+                    serial_number=serial,
+                    validity_days=request.validity_days,
+                    output_passphrase=request.output_key_passphrase,
+                    pkcs12_passphrase=request.pkcs12_passphrase,
+                    root_certificate=root_cert,
+                    existing_private_key=existing_key,
+                )
+                if not certificate_signature_valid(issued.certificate, issuing_cert):
+                    raise OperationError("new signer certificate failed signature verification")
+                certificate_id = state["next_ids"]["certificate"]
+                stem = f"{slugify_role(request.signer.signer_role)}-{serial:X}"
+                record = certificate_record(
+                    issued.certificate,
+                    role="signer",
+                    signer_role=request.signer.signer_role,
+                    filename_stem=stem,
+                    supersedes_id=request.supersedes_id,
+                )
+                record.update(
+                    id=certificate_id,
+                    issuer_fingerprint=issuing_row["fingerprint_sha256"],
+                )
+                state["certificates"].append(record)
+                state["next_ids"]["certificate"] += 1
+                ca_state["next_serial"] = serial + 1
+                state["revision"] += 1
+                state["publication_revision"] = min(
+                    state["publication_revision"], state["revision"] - 1
+                )
+                state = self.store.save(state)
+                committed = True
+                operation = (
+                    "certificate_reissued" if request.supersedes_id else "certificate_issued"
+                )
+                warnings = self._after_commit(
+                    state,
+                    operation=operation,
+                    certificate_fingerprint=record["fingerprint_sha256"],
+                    certificate_serial=record["serial_hex"],
+                    details={
+                        "profile": "officer_document_signing",
+                        "supersedes": request.supersedes_id,
+                    },
+                )
+                return OneTimeSecrets(
+                    private_keys={"signer-private-key.pem": issued.private_key_pem},
+                    pkcs12_bytes=issued.pkcs12_bytes,
+                    certificate_id=certificate_id,
+                    certificate_fingerprint=record["fingerprint_sha256"],
+                    certificate_serial=record["serial_hex"],
+                    warnings=warnings,
+                )
+        except (CryptoOperationError, StateError, OperationError) as exc:
+            if issued is not None and not committed:
+                wipe(issued.private_key_pem)
+                wipe(issued.pkcs12_bytes)
+            if isinstance(exc, OperationError):
+                raise
+            raise OperationError(str(exc)) from exc
+        finally:
+            wipe(request.issuing_key_pem)
+            wipe(request.issuing_key_passphrase)
+            wipe(request.output_key_passphrase)
+            wipe(request.pkcs12_passphrase)
+            wipe(request.existing_signer_key_pem)
+            wipe(request.existing_signer_key_passphrase)
+
+    def revoke_signers(
+        self,
+        certificate_ids: list[int],
+        reason: str,
+        *,
+        issuing_key_pem: bytearray,
+        issuing_key_passphrase: bytearray | None,
+    ) -> RevocationResult:
+        if not certificate_ids:
+            raise OperationError("select at least one signer certificate")
+        ids = tuple(dict.fromkeys(int(value) for value in certificate_ids))
+        try:
+            with self.store.operation_lock():
+                state = self.store.load()
+                issuing_row = self._one_role(state, "issuing_ca")
+                issuing_cert = certificate_from_record(issuing_row)
+                issuing_key = load_rsa_private_key(issuing_key_pem, issuing_key_passphrase)
+                require_matching_private_key(issuing_key, issuing_cert)
+                selected = [self._certificate_by_id(state, value) for value in ids]
+                if any(item["role"] != "signer" for item in selected):
+                    raise OperationError("the normal workflow can revoke signer certificates only")
+                already = {item["certificate_id"] for item in state["revocations"]}
+                if any(value in already for value in ids):
+                    raise OperationError("one or more selected certificates are already revoked")
+
+                now = utc_now()
+                ca_state = state["ca_state"]["issuing_ca"]
+                crl_number = int(ca_state["next_crl_number"])
+                for cert_id in ids:
+                    state["revocations"].append(
+                        {
+                            "certificate_id": cert_id,
+                            "revoked_at": now.isoformat(),
+                            "reason": reason,
+                            "first_crl_number": crl_number,
+                        }
+                    )
+                crl = self._create_current_issuing_crl(
+                    state, issuing_cert, issuing_key, crl_number, now
+                )
+                if not crl_signature_valid(crl, issuing_cert):
+                    raise OperationError("generated CRL failed signature verification")
+                crl_id = state["next_ids"]["crl"]
+                state["crls"].append(self._crl_record(crl_id, issuing_row["id"], crl))
+                state["next_ids"]["crl"] += 1
+                ca_state["next_crl_number"] = crl_number + 1
+                state["revision"] += 1
+                state = self.store.save(state)
+                warnings = self._after_commit(
+                    state,
+                    operation="certificates_revoked",
+                    details={"count": len(ids), "reason": reason, "crl_number": crl_number},
+                )
+                der = crl.public_bytes(serialization.Encoding.DER)
+                return RevocationResult(
+                    ids,
+                    crl_number,
+                    colon_hex(hashlib.sha256(der).digest()),
+                    tuple(warnings),
+                )
+        except (CryptoOperationError, StateError) as exc:
+            raise OperationError(str(exc)) from exc
+        finally:
+            wipe(issuing_key_pem)
+            wipe(issuing_key_passphrase)
+
+    def refresh_issuing_crl(
+        self,
+        *,
+        issuing_key_pem: bytearray,
+        issuing_key_passphrase: bytearray | None,
+    ) -> RevocationResult:
+        try:
+            with self.store.operation_lock():
+                state = self.store.load()
+                issuing_row = self._one_role(state, "issuing_ca")
+                issuing_cert = certificate_from_record(issuing_row)
+                issuing_key = load_rsa_private_key(issuing_key_pem, issuing_key_passphrase)
+                require_matching_private_key(issuing_key, issuing_cert)
+                ca_state = state["ca_state"]["issuing_ca"]
+                number = int(ca_state["next_crl_number"])
+                crl = self._create_current_issuing_crl(
+                    state, issuing_cert, issuing_key, number, utc_now()
+                )
+                if not crl_signature_valid(crl, issuing_cert):
+                    raise OperationError("generated CRL failed signature verification")
+                crl_id = state["next_ids"]["crl"]
+                state["crls"].append(self._crl_record(crl_id, issuing_row["id"], crl))
+                state["next_ids"]["crl"] += 1
+                ca_state["next_crl_number"] = number + 1
+                state["revision"] += 1
+                state = self.store.save(state)
+                warnings = self._after_commit(
+                    state,
+                    operation="crl_generated",
+                    details={"crl_number": number, "count": len(state["revocations"])},
+                )
+                der = crl.public_bytes(serialization.Encoding.DER)
+                return RevocationResult(
+                    (), number, colon_hex(hashlib.sha256(der).digest()), tuple(warnings)
+                )
+        except (CryptoOperationError, StateError) as exc:
+            raise OperationError(str(exc)) from exc
+        finally:
+            wipe(issuing_key_pem)
+            wipe(issuing_key_passphrase)
+
+    def inventory(
+        self,
+        *,
+        query: str = "",
+        status: str = "",
+        order: str = "not_after",
+    ) -> list[dict[str, Any]]:
+        state = self.store.load()
+        revocations = {item["certificate_id"]: item for item in state["revocations"]}
+        rows = []
+        for source in state["certificates"]:
+            row = dict(source)
+            revocation = revocations.get(row["id"])
+            row["revoked_at"] = revocation["revoked_at"] if revocation else None
+            row["revocation_reason"] = revocation["reason"] if revocation else None
+            row["status"] = derived_status(row, expiring_days=self.settings.expiring_days)
+            row["days_remaining"] = (
+                datetime.fromisoformat(row["not_after"]) - datetime.now(UTC)
+            ).days
+            haystack = " ".join(
+                str(row.get(field) or "")
+                for field in ("common_name", "email", "signer_role", "organizational_unit")
+            ).lower()
+            if query and query.lower() not in haystack:
+                continue
+            if status and row["status"] != status:
+                continue
+            rows.append(row)
+        sorters = {
+            "common_name": lambda item: item["common_name"].lower(),
+            "not_after": lambda item: item["not_after"],
+            "serial": lambda item: int(item["serial_hex"], 16),
+            "role": lambda item: item["role"],
+        }
+        rows.sort(key=sorters.get(order, sorters["not_after"]))
+        return rows
+
+    def inspect_certificate(self, certificate_id: int) -> dict[str, Any]:
+        state = self.store.load()
+        row = self._certificate_by_id(state, certificate_id)
+        certificate = certificate_from_record(row)
+        details = certificate_details(certificate)
+        if row["role"] == "root_ca":
+            chain_valid = certificate_signature_valid(certificate, certificate)
+            command = "openssl verify -CAfile ca/root-ca.pem ca/root-ca.pem"
+        elif row["role"] == "issuing_ca":
+            root = certificate_from_record(self._one_role(state, "root_ca"))
+            chain_valid = certificate_signature_valid(certificate, root)
+            command = "openssl verify -CAfile ca/root-ca.pem ca/document-signing-ca.pem"
+        else:
+            issuing = certificate_from_record(self._one_role(state, "issuing_ca"))
+            chain_valid = certificate_signature_valid(certificate, issuing)
+            command = (
+                "openssl verify -CAfile ca/root-ca.pem "
+                "-untrusted ca/document-signing-ca.pem certs/<certificate>.pem"
+            )
+        details["chain_valid"] = chain_valid
+        details["openssl_command"] = command
+        details["state"] = {
+            key: value for key, value in row.items() if key != "certificate_der_b64"
+        }
+        return details
+
+    def rebuild_publication(self) -> None:
+        with self.store.operation_lock():
+            state = self.store.load()
+            self.publisher.rebuild(state)
+            state["publication_revision"] = state["revision"]
+            state = self.store.save(state)
+            self.store.append_audit(
+                operation="publication_generated",
+                result="success",
+                revision=state["revision"],
+            )
+
+    def audit_events(self, limit: int = 100) -> list[dict[str, Any]]:
+        return self.store.read_audit(limit)
+
+    def publication_status(self) -> dict[str, Any]:
+        state = self.store.load()
+        return {
+            "state_revision": state["revision"],
+            "publication_revision": state["publication_revision"],
+            "current": state["revision"] == state["publication_revision"],
+            "public_dir": str(self.settings.public_dir),
+        }
+
+    def _after_commit(
+        self,
+        state: dict[str, Any],
+        *,
+        operation: str,
+        certificate_fingerprint: str | None = None,
+        certificate_serial: str | None = None,
+        details: dict[str, str | int | bool | None] | None = None,
+    ) -> list[str]:
+        warnings = []
+        try:
+            self.store.append_audit(
+                operation=operation,
+                result="success",
+                revision=state["revision"],
+                certificate_fingerprint=certificate_fingerprint,
+                certificate_serial=certificate_serial,
+                details=details,
+            )
+        except Exception as exc:
+            warnings.append(f"Audit append needs attention: {type(exc).__name__}")
+        try:
+            self.publisher.rebuild(state)
+            state["publication_revision"] = state["revision"]
+            self.store.save(state)
+        except Exception as exc:
+            warnings.append(f"Public artifacts need a manual rebuild: {type(exc).__name__}")
+        return warnings
+
+    def _create_current_issuing_crl(
+        self,
+        state: dict[str, Any],
+        issuing_certificate: x509.Certificate,
+        issuing_key: rsa.RSAPrivateKey,
+        number: int,
+        now: datetime,
+    ) -> x509.CertificateRevocationList:
+        revocations = []
+        for item in state["revocations"]:
+            cert = self._certificate_by_id(state, item["certificate_id"])
+            if cert["issuer_fingerprint"] != colon_hex(
+                issuing_certificate.fingerprint(hashes.SHA256())
+            ):
+                continue
+            revocations.append(
+                (
+                    int(cert["serial_hex"], 16),
+                    datetime.fromisoformat(item["revoked_at"]),
+                    item["reason"],
+                )
+            )
+        return create_crl(
+            issuing_certificate,
+            issuing_key,
+            revocations,
+            crl_number=number,
+            validity_days=int(state["ca_state"]["issuing_ca"]["crl_validity_days"]),
+            now=now,
+        )
+
+    @staticmethod
+    def _crl_record(
+        crl_id: int,
+        issuer_certificate_id: int,
+        crl: x509.CertificateRevocationList,
+    ) -> dict[str, Any]:
+        number = crl.extensions.get_extension_for_class(x509.CRLNumber).value.crl_number
+        return {
+            "id": crl_id,
+            "issuer_certificate_id": issuer_certificate_id,
+            "crl_number": number,
+            "this_update": crl.last_update_utc.isoformat(),
+            "next_update": crl.next_update_utc.isoformat(),
+            "crl_der_b64": base64.b64encode(crl.public_bytes(serialization.Encoding.DER)).decode(
+                "ascii"
+            ),
+            "verified": True,
+            "created_at": utc_now().isoformat(),
+        }
+
+    @staticmethod
+    def _one_role(state: dict[str, Any], role: str) -> dict[str, Any]:
+        matches = [item for item in state["certificates"] if item["role"] == role]
+        if len(matches) != 1:
+            raise StateError(f"expected exactly one {role} certificate")
+        return matches[0]
+
+    @staticmethod
+    def _certificate_by_id(state: dict[str, Any], certificate_id: int) -> dict[str, Any]:
+        try:
+            return next(item for item in state["certificates"] if item["id"] == certificate_id)
+        except StopIteration as exc:
+            raise OperationError("certificate not found") from exc
+
+    @staticmethod
+    def _identity_from_state(state: dict[str, Any]) -> PKIIdentity:
+        config = state["store_config"]
+        return PKIIdentity(
+            country=config["country"],
+            state_or_province=config["state_or_province"],
+            locality=config["locality"],
+            organization=config["organization"],
+            root_common_name=config["root_common_name"],
+            issuing_common_name=config["issuing_common_name"],
+            contact_email=config["contact_email"],
+            primary_host=config["primary_host"],
+            backup_host=config["backup_host"],
+        )
+
+    @staticmethod
+    def _validate_identity(identity: PKIIdentity) -> None:
+        if len(identity.country) != 2 or not identity.country.isalpha():
+            raise OperationError("country must be a two-letter code")
+        for hostname in (identity.primary_host, identity.backup_host):
+            if not hostname or "/" in hostname or ":" in hostname or " " in hostname:
+                raise OperationError("publication hostnames must be bare DNS names")
+        if identity.primary_host == identity.backup_host:
+            raise OperationError("primary and backup publication hosts must differ")
+        required = (
+            identity.state_or_province,
+            identity.locality,
+            identity.organization,
+            identity.root_common_name,
+            identity.issuing_common_name,
+            identity.contact_email,
+        )
+        if any(not value.strip() for value in required):
+            raise OperationError("all PKI identity fields are required")
+
+    @staticmethod
+    def _validate_signer(signer: SignerIdentity) -> None:
+        if not signer.common_name.strip() or len(signer.common_name) > 128:
+            raise OperationError("signer name is required and must be at most 128 characters")
+        if "@" not in signer.email or len(signer.email) > 254:
+            raise OperationError("a valid signer email address is required")
+        if not signer.organizational_unit.strip() or len(signer.organizational_unit) > 128:
+            raise OperationError("organizational title is required")
+        if not signer.signer_role.strip() or len(signer.signer_role) > 64:
+            raise OperationError("signer role is required")

@@ -19,7 +19,7 @@ The service administers a private document-signing PKI without retaining any CA 
 Administrator browser
         | HTTPS or loopback HTTP
         v
-Reverse proxy (optional) -> FastAPI process -> SQLite state
+Reverse proxy (optional) -> FastAPI process -> checksummed JSON state
                                   |
                                   +----------> public PKI directory
                                   |
@@ -60,8 +60,9 @@ The administrator workstation, operating system, browser, server kernel, Python 
 | Unauthorized actions | Administrator authentication, short signed sessions, SameSite/HttpOnly cookies, CSRF tokens, confirmation screens |
 | Web injection | Server-side escaping, restrictive CSP, no external assets, strict input validation, no secrets in URLs |
 | Wrong CA key | Public-key comparison against the Issuing CA certificate before any mutation |
-| Duplicate serial/CRL number | Process lock plus immediate SQLite transaction and uniqueness constraints |
-| State/publication drift | SQLite authoritative state, deterministic publication rebuild, atomic public writes, checksums, startup reconciliation report |
+| Duplicate serial/CRL number | Exclusive process lock, monotonic counters, and uniqueness validation before atomic snapshot replacement |
+| State corruption or partial write | Canonical JSON checksum, schema validation, same-filesystem temporary snapshot, file and directory `fsync`, atomic replacement |
+| State/publication drift | JSON snapshot is authoritative; publication is a deterministic rebuild with atomic public writes, checksums, and a revision marker |
 | Directory escape | Resolved absolute roots, safe generated filenames, no user-controlled output path segments |
 | Test/production collision | Explicit test-mode flag, separate resolved roots, path non-overlap guard, persistent TEST MODE banner |
 | Silent cryptographic regression | Certificate-profile assertions and independent OpenSSL verification after major operations |
@@ -84,4 +85,3 @@ The administrator workstation, operating system, browser, server kernel, Python 
 - Verify generated profiles and CRLs with both `cryptography` and OpenSSL.
 - Test backup restoration and deterministic publication rebuild before production issuance.
 - Treat a secret-persistence test failure as a release blocker and rotate any real key that may have been exposed.
-

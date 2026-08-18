@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+import pytest
+
+from app.config import Settings
+from app.crypto import PKIIdentity
+from app.service import PKIService, SetupRequest
+
+ROOT_PASSPHRASE = "Root-Test-Passphrase-2026!"
+ISSUING_PASSPHRASE = "Issuing-Test-Passphrase-2026!"
+
+
+@pytest.fixture
+def initialized_service(tmp_path):
+    settings = Settings(
+        state_dir=tmp_path / "test-state",
+        public_dir=tmp_path / "test-public",
+        test_mode=True,
+    )
+    service = PKIService(settings)
+    identity = PKIIdentity(
+        country="US",
+        state_or_province="Virginia",
+        locality="Test City",
+        organization="Example Organization, Inc.",
+        root_common_name="Example Organization Test Root CA 2026",
+        issuing_common_name="Example Organization Test Document Signing CA 2026",
+        contact_email="pki@example.test",
+        primary_host="pki.example.test",
+        backup_host="pki-backup.example.test",
+    )
+    secrets = service.setup(
+        SetupRequest(
+            identity=identity,
+            root_passphrase=bytearray(ROOT_PASSPHRASE.encode()),
+            issuing_passphrase=bytearray(ISSUING_PASSPHRASE.encode()),
+        ),
+        root_key_size=2048,
+        issuing_key_size=2048,
+    )
+    yield service, secrets
+    secrets.wipe()
