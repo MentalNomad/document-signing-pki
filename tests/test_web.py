@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
 from app.cli import create_demo
 from app.config import Settings
@@ -55,12 +55,20 @@ def test_security_headers_csrf_and_one_time_secret(tmp_path):
         with TestClient(app) as client:
             page = client.get("/issue")
             assert page.status_code == 200
+            assert 'value="Web Test Organization" readonly' in page.text
             assert page.headers["cache-control"].startswith("no-store")
             assert "default-src 'none'" in page.headers["content-security-policy"]
             assert page.headers["x-frame-options"] == "DENY"
 
             rejected = client.post("/issue", data={})
             assert rejected.status_code == 403
+            oversized = client.post(
+                "/issue",
+                content=b"x" * 524289,
+                headers={"content-type": "application/x-www-form-urlencoded"},
+            )
+            assert oversized.status_code == 413
+            assert oversized.headers["cache-control"].startswith("no-store")
 
             token = _csrf(page.text)
             response = client.post(
@@ -145,6 +153,7 @@ def test_demo_has_all_required_states_and_no_keys(tmp_path):
         for path in (
             "/",
             "/certificates",
+            "/renew",
             f"/certificates/{signer_id}",
             f"/certificates/{signer_id}/renew",
             "/revoke",

@@ -51,9 +51,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.middleware("http")
     async def security_headers(request: Request, call_next):
-        if not settings.is_loopback and request.url.scheme != "https":
-            return HTMLResponse("TLS is required", status_code=400)
-        response = await call_next(request)
+        content_length = request.headers.get("content-length")
+        try:
+            oversized = content_length is not None and int(content_length) > 524288
+        except ValueError:
+            oversized = True
+        if oversized:
+            response = HTMLResponse("Request body is too large", status_code=413)
+        elif not settings.is_loopback and request.url.scheme != "https":
+            response = HTMLResponse("TLS is required", status_code=400)
+        else:
+            response = await call_next(request)
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -65,6 +73,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         response.headers["Permissions-Policy"] = (
             "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
         )
@@ -202,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def issue_page(request: Request):
         require_admin(request, settings)
         _require_initialized(service)
+        organization = service.store.load()["store_config"]["organization"]
         return _render(
             request,
             settings,
@@ -209,6 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "issue.html",
             title="Issue certificate",
             values={},
+            organization=organization,
             action="/issue",
             heading="Issue a document-signing certificate",
         )
@@ -221,6 +233,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = service.issue_signer(_issue_request(form))
         return _one_time_response(request, settings, service, result, "New signer credential")
 
+    @application.get("/renew", response_class=HTMLResponse)
+    async def renew_select_page(request: Request):
+        require_admin(request, settings)
+        _require_initialized(service)
+        signers = [item for item in service.inventory() if item["role"] == "signer"]
+        return _render(
+            request,
+            settings,
+            service,
+            "renew_select.html",
+            title="Renew or reissue certificates",
+            signers=signers,
+        )
+
     @application.get("/certificates/{certificate_id}/renew", response_class=HTMLResponse)
     async def renew_page(request: Request, certificate_id: int):
         require_admin(request, settings)
@@ -230,6 +256,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         if record is None or record["role"] != "signer":
             raise HTTPException(status_code=404, detail="signer certificate not found")
+        organization = service.store.load()["store_config"]["organization"]
         return _render(
             request,
             settings,
@@ -237,6 +264,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "issue.html",
             title="Renew or reissue certificate",
             values=record,
+            organization=organization,
             action=f"/certificates/{certificate_id}/renew",
             heading="Renew or reissue a signer certificate",
             renewal=True,
@@ -271,7 +299,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_admin(request, settings)
         form = await request.form()
         verify_csrf(request, form)
-        ids = [int(value) for value in form.getlist("certificate_id")]
+        ids = _positive_integers(form.getlist("certificate_id"), "certificate selection")
         reason = _field(form, "reason", 64)
         selected = [item for item in service.inventory() if item["id"] in ids]
         if not ids or len(selected) != len(set(ids)):
@@ -293,7 +321,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         verify_csrf(request, form)
         if form.get("confirmed") != "yes":
             raise OperationError("explicit revocation confirmation is required")
-        certificate_ids = [int(value) for value in form.getlist("certificate_id")]
+        certificate_ids = _positive_integers(
+            form.getlist("certificate_id"), "certificate selection"
+        )
         reason = _field(form, "reason", 64)
         issuing_key, issuing_passphrase = _ca_key_inputs(form)
         result = service.revoke_signers(
@@ -543,7 +573,7 @@ def _issue_request(form: Any, *, supersedes_id: int | None = None) -> IssueReque
                 organizational_unit=_field(form, "organizational_unit", 128),
                 signer_role=_field(form, "signer_role", 64),
             ),
-            validity_days=int(_field(form, "validity_days", 5)),
+            validity_days=_integer_field(form, "validity_days", minimum=1, maximum=1095),
             issuing_key_pem=issuer_key,
             issuing_key_passphrase=issuer_passphrase,
             output_key_passphrase=output_passphrase,
@@ -567,6 +597,27 @@ def _raw_field(form: Any, name: str, maximum: int) -> str:
     if len(value) > maximum:
         raise OperationError(f"{name.replace('_', ' ')} is too long")
     return value
+
+
+def _integer_field(form: Any, name: str, *, minimum: int, maximum: int) -> int:
+    raw = _field(form, name, 16)
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise OperationError(f"{name.replace('_', ' ')} must be an integer") from exc
+    if value < minimum or value > maximum:
+        raise OperationError(f"{name.replace('_', ' ')} must be between {minimum} and {maximum}")
+    return value
+
+
+def _positive_integers(values: list[Any], label: str) -> list[int]:
+    try:
+        parsed = [int(value) for value in values]
+    except (TypeError, ValueError) as exc:
+        raise OperationError(f"{label} is invalid") from exc
+    if any(value < 1 for value in parsed):
+        raise OperationError(f"{label} is invalid")
+    return parsed
 
 
 def _secret_bytes(form: Any, name: str) -> bytearray:

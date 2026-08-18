@@ -1,0 +1,35 @@
+services:
+  corpsec-pki:
+    build:
+      context: .
+    image: corpsec-pki:local
+    restart: unless-stopped
+    init: true
+    network_mode: host
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=0700,uid=10001,gid=10001
+    environment:
+      CORPSEC_STATE_DIR: /var/lib/corpsec-pki
+      CORPSEC_PUBLIC_DIR: /srv/pki-public
+      CORPSEC_BIND_HOST: ${CORPSEC_BIND_HOST:-127.0.0.1}
+      CORPSEC_PORT: ${CORPSEC_PORT:-8443}
+      CORPSEC_ENVIRONMENT: production
+      CORPSEC_EXTERNAL_URL: ${CORPSEC_EXTERNAL_URL:-}
+      CORPSEC_TRUST_FORWARDED_PROTO: ${CORPSEC_TRUST_FORWARDED_PROTO:-false}
+      CORPSEC_ADMIN_USERNAME: ${CORPSEC_ADMIN_USERNAME:-}
+      CORPSEC_ADMIN_PASSWORD_HASH: ${CORPSEC_ADMIN_PASSWORD_HASH:-}
+      CORPSEC_SESSION_SECRET: ${CORPSEC_SESSION_SECRET:-}
+      CORPSEC_ENABLE_INITIAL_SETUP: ${CORPSEC_ENABLE_INITIAL_SETUP:-true}
+    volumes:
+      - ${CORPSEC_STATE_HOST_PATH:-./state}:/var/lib/corpsec-pki
+      - ${CORPSEC_PUBLIC_HOST_PATH:-./pki-public}:/srv/pki-public
+

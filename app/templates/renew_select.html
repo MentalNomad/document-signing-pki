@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>Renew or reissue certificates</h1>
+    <p>Select a signer credential. Each replacement uses a new keypair by default and leaves the old certificate unchanged.</p>
+  </div>
+</div>
+{% if signers %}
+{% include "certificate_table.html" %}
+{% else %}
+<div class="alert warning">No signer certificates exist yet. Issue the first signer certificate before using this workflow.</div>
+{% endif %}
+{% endblock %}

@@ -10,7 +10,7 @@ from pathlib import Path
 import uvicorn
 
 from app.config import ConfigurationError, Settings
-from app.crypto import PKIIdentity, SignerIdentity, utc_now
+from app.crypto import PKIIdentity, SignerIdentity, utc_now, wipe
 from app.security import hash_admin_password
 from app.service import IssueRequest, PKIService, SetupRequest
 
@@ -30,6 +30,14 @@ def main() -> None:
 
     subcommands.add_parser("verify-store", help="verify the state checksum and invariants")
     subcommands.add_parser("rebuild-publication", help="rebuild all public artifacts")
+    root_crl = subcommands.add_parser(
+        "refresh-root-crl", help="refresh the Root CRL on a disconnected CA system"
+    )
+    root_crl.add_argument(
+        "--offline",
+        action="store_true",
+        help="required acknowledgement that the system is disconnected",
+    )
 
     arguments = parser.parse_args()
     try:
@@ -60,6 +68,30 @@ def main() -> None:
             service = PKIService(Settings.from_env())
             service.rebuild_publication()
             print("public artifacts rebuilt")
+        elif arguments.command == "refresh-root-crl":
+            if not arguments.offline:
+                raise ValueError("--offline acknowledgement is required")
+            root_key = bytearray()
+            passphrase = None
+            try:
+                if sys.stdin.isatty():
+                    print(
+                        "Paste the encrypted Root CA private key, then send EOF (Ctrl-D):",
+                        file=sys.stderr,
+                    )
+                root_key = bytearray(sys.stdin.buffer.read(131073))
+                if len(root_key) > 131072:
+                    raise ValueError("Root private-key input exceeds the size limit")
+                passphrase = bytearray(getpass.getpass("Root key passphrase: ").encode())
+                service = PKIService(Settings.from_env())
+                result = service.refresh_root_crl(
+                    root_key_pem=root_key,
+                    root_key_passphrase=passphrase,
+                )
+                print(f"Root CRL {result.crl_number:X} generated and published")
+            finally:
+                wipe(root_key)
+                wipe(passphrase)
     except (ConfigurationError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
@@ -153,3 +185,7 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
     print(f"created disposable test PKI at {root}")
     print("status counts: " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())))
+
+
+if __name__ == "__main__":
+    main()

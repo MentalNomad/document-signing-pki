@@ -11,6 +11,7 @@ from cryptography.x509.oid import ExtensionOID
 
 from app.config import Settings
 from app.crypto import SignerIdentity, certificate_from_record
+from app.publication import PublicationError
 from app.service import IssueRequest, OperationError, PKIService
 from app.state import StateError
 from tests.conftest import ISSUING_PASSPHRASE, ROOT_PASSPHRASE
@@ -67,6 +68,17 @@ def test_initial_profiles_and_publication(initialized_service):
     assert (
         service.settings.state_dir.joinpath("openssl-export/serial").read_text().strip() == "2000"
     )
+
+
+def test_offline_root_crl_refresh(initialized_service):
+    service, setup_secrets = initialized_service
+    result = service.refresh_root_crl(
+        root_key_pem=bytearray(setup_secrets.private_keys["root-ca-private-key.pem"]),
+        root_key_passphrase=bytearray(ROOT_PASSPHRASE.encode()),
+    )
+    assert result.crl_number == 0x1001
+    crl = x509.load_der_x509_crl((service.settings.public_dir / "crl/root-ca.crl").read_bytes())
+    assert crl.extensions.get_extension_for_class(x509.CRLNumber).value.crl_number == 0x1001
 
 
 def test_issue_restart_revoke_and_openssl_verify(initialized_service):
@@ -129,6 +141,13 @@ def test_issue_restart_revoke_and_openssl_verify(initialized_service):
         assert result.crl_number == 0x2001
         assert restarted.inventory(status="revoked")[0]["id"] == issued.certificate_id
         assert restarted.inspect_certificate(issued.certificate_id)["chain_valid"] is False
+        detailed_audit = next(
+            event
+            for event in restarted.audit_events()
+            if event["operation"] == "certificate_revoked"
+        )
+        assert detailed_audit["certificate_serial"] == "2000"
+        assert detailed_audit["certificate_fingerprint"] == issued.certificate_fingerprint
 
         crl = x509.load_der_x509_crl((public / "crl/document-signing-ca.crl").read_bytes())
         assert crl.get_revoked_certificate_by_serial_number(0x2000) is not None
@@ -275,6 +294,14 @@ def test_test_mode_requires_separate_named_paths(tmp_path):
             public_dir=tmp_path / "public",
             test_mode=True,
         ).validate()
+
+
+def test_publication_refuses_preexisting_secret_file(initialized_service):
+    service, _ = initialized_service
+    forbidden = service.settings.public_dir / "accidental.key"
+    forbidden.write_text("-----BEGIN PRIVATE KEY-----\ndummy\n-----END PRIVATE KEY-----\n")
+    with pytest.raises(PublicationError, match="forbidden secret-file"):
+        service.rebuild_publication()
 
 
 def test_partial_authentication_configuration_is_rejected(tmp_path):

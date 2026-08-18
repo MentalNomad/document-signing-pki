@@ -70,7 +70,7 @@ The administrator workstation, operating system, browser, server kernel, Python 
 
 ## Security invariants
 
-1. No private key or passphrase crosses into SQLite, public/state files, application logs, exception text, environment configuration, subprocess arguments, or server temporary files.
+1. No private key or passphrase crosses into JSON/text state, public files, application logs, exception text, environment configuration, subprocess arguments, or server temporary files.
 2. Only public artifacts and non-secret metadata survive a request.
 3. Every issued certificate uses a unique serial from the correct Issuing CA namespace.
 4. Revocation status comes from authoritative state and is reflected in a newly signed, verified CRL before success is reported.

@@ -9,10 +9,12 @@
     <div class="form-grid">
       <label>Person's exact name <input name="common_name" required maxlength="128" value="{{ values.common_name or '' }}"></label>
       <label>Official email <input type="email" name="email" required maxlength="254" value="{{ values.email or '' }}"></label>
+      <label>Organization <input value="{{ organization }}" readonly aria-describedby="organization-policy"></label>
       <label>Organizational title <input name="organizational_unit" required maxlength="128" value="{{ values.organizational_unit or '' }}" placeholder="Corporate Secretary"></label>
       <label>Filename/display role <input name="signer_role" required maxlength="64" value="{{ values.signer_role or '' }}" placeholder="Secretary"></label>
       <label>Validity in days <input type="number" name="validity_days" min="1" max="1095" value="730" required></label>
     </div>
+    <p id="organization-policy" class="field-help">The organization is fixed by the initialized CA profile. Changing it requires an approved CA migration, not an end-entity request.</p>
   </fieldset>
   <fieldset><legend>Issuing CA authorization</legend>
     <label>Encrypted Issuing CA private key <textarea name="issuing_key" rows="8" required autocomplete="off" spellcheck="false"></textarea></label>
@@ -27,4 +29,3 @@
   <button type="submit">{% if renewal %}Create replacement credential{% else %}Issue certificate{% endif %}</button>
 </form>
 {% endblock %}
-

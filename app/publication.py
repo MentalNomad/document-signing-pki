@@ -40,6 +40,7 @@ class PublicationBuilder:
             raise PublicationError("public and state roots must not overlap")
 
     def rebuild(self, state: dict[str, Any]) -> None:
+        self._assert_public_tree_safe()
         config = state["store_config"]
         certificates = _certificates_with_status(state)
         if not certificates:
@@ -89,8 +90,23 @@ class PublicationBuilder:
         self._write("status/revision.txt", f"{state['revision']}\n".encode("ascii"))
         self._write("fingerprints.txt", _fingerprints(certificates).encode("utf-8"))
         self._write("index.html", _index_html(config, certificates).encode("utf-8"))
+        self._assert_public_tree_safe()
         self._write_checksums()
         self._write_openssl_snapshot(state, certificates)
+
+    def _assert_public_tree_safe(self) -> None:
+        if not self.public_root.exists():
+            return
+        for path in self.public_root.rglob("*"):
+            if not path.is_file():
+                continue
+            lower = path.name.lower()
+            if path.suffix.lower() in {".key", ".p12", ".pfx"} or lower.endswith(".key.pem"):
+                raise PublicationError(
+                    f"forbidden secret-file extension exists in public tree: {path.name}"
+                )
+            if any(marker in path.read_bytes() for marker in PRIVATE_KEY_MARKERS):
+                raise PublicationError(f"private-key marker exists in public tree: {path.name}")
 
     def _write(self, relative: str, data: bytes) -> None:
         if any(marker in data for marker in PRIVATE_KEY_MARKERS):
@@ -202,6 +218,7 @@ def _status_json(certificates: list[dict[str, Any]]) -> str:
                 "serial": cert["serial_hex"],
                 "fingerprint_sha256": cert["fingerprint_sha256"],
                 "subject_key_identifier": cert["subject_key_identifier"],
+                "issuer": cert["issuer"],
                 "issuer_fingerprint": cert["issuer_fingerprint"],
                 "not_before": cert["not_before"],
                 "not_after": cert["not_after"],

@@ -442,6 +442,7 @@ def certificate_record(
         "email": _name_value(certificate.subject, NameOID.EMAIL_ADDRESS),
         "organization": _name_value(certificate.subject, NameOID.ORGANIZATION_NAME) or "",
         "organizational_unit": _name_value(certificate.subject, NameOID.ORGANIZATIONAL_UNIT_NAME),
+        "issuer": certificate.issuer.rfc4514_string(),
         "issuer_fingerprint": None,
         "serial_hex": format(certificate.serial_number, "X"),
         "fingerprint_sha256": colon_hex(certificate.fingerprint(hashes.SHA256())),

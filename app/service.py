@@ -352,6 +352,20 @@ class PKIService:
                     operation="certificates_revoked",
                     details={"count": len(ids), "reason": reason, "crl_number": crl_number},
                 )
+                for certificate in selected:
+                    try:
+                        self.store.append_audit(
+                            operation="certificate_revoked",
+                            result="success",
+                            revision=state["revision"],
+                            certificate_fingerprint=certificate["fingerprint_sha256"],
+                            certificate_serial=certificate["serial_hex"],
+                            details={"reason": reason, "crl_number": crl_number},
+                        )
+                    except Exception as exc:
+                        warning = f"Detailed revocation audit needs attention: {type(exc).__name__}"
+                        if warning not in warnings:
+                            warnings.append(warning)
                 der = crl.public_bytes(serialization.Encoding.DER)
                 return RevocationResult(
                     ids,
@@ -405,6 +419,58 @@ class PKIService:
         finally:
             wipe(issuing_key_pem)
             wipe(issuing_key_passphrase)
+
+    def refresh_root_crl(
+        self,
+        *,
+        root_key_pem: bytearray,
+        root_key_passphrase: bytearray | None,
+    ) -> RevocationResult:
+        try:
+            with self.store.operation_lock():
+                state = self.store.load()
+                root_row = self._one_role(state, "root_ca")
+                root_cert = certificate_from_record(root_row)
+                root_key = load_rsa_private_key(root_key_pem, root_key_passphrase)
+                if (
+                    root_key.public_key().public_numbers()
+                    != root_cert.public_key().public_numbers()
+                ):
+                    raise CryptoOperationError(
+                        "the supplied key does not match the Root CA certificate"
+                    )
+                ca_state = state["ca_state"]["root_ca"]
+                number = int(ca_state["next_crl_number"])
+                crl = create_crl(
+                    root_cert,
+                    root_key,
+                    [],
+                    crl_number=number,
+                    validity_days=int(ca_state["crl_validity_days"]),
+                    now=utc_now(),
+                )
+                if not crl_signature_valid(crl, root_cert):
+                    raise OperationError("generated Root CRL failed signature verification")
+                crl_id = state["next_ids"]["crl"]
+                state["crls"].append(self._crl_record(crl_id, root_row["id"], crl))
+                state["next_ids"]["crl"] += 1
+                ca_state["next_crl_number"] = number + 1
+                state["revision"] += 1
+                state = self.store.save(state)
+                warnings = self._after_commit(
+                    state,
+                    operation="root_crl_generated",
+                    details={"crl_number": number, "count": 0},
+                )
+                der = crl.public_bytes(serialization.Encoding.DER)
+                return RevocationResult(
+                    (), number, colon_hex(hashlib.sha256(der).digest()), tuple(warnings)
+                )
+        except (CryptoOperationError, StateError) as exc:
+            raise OperationError(str(exc)) from exc
+        finally:
+            wipe(root_key_pem)
+            wipe(root_key_passphrase)
 
     def inventory(
         self,
