@@ -1,0 +1,34 @@
+# Public PKI directory
+
+The configured public root is safe to mirror byte-for-byte to both publication hosts:
+
+```text
+pki-public/
+|-- index.html
+|-- SHA256SUMS
+|-- fingerprints.txt
+|-- ca/
+|   |-- root-ca.cer
+|   |-- root-ca.pem
+|   |-- document-signing-ca.cer
+|   |-- document-signing-ca.pem
+|   `-- chain.pem
+|-- certs/
+|   |-- <role>-<serial>.cer
+|   |-- <role>-<serial>.pem
+|   `-- archive/
+|-- crl/
+|   |-- root-ca.crl
+|   `-- document-signing-ca.crl
+|-- policy/
+|   `-- cps.html
+`-- status/
+    `-- certificates.json
+```
+
+The manual's exact AIA/CDP filenames are stable: `ca/root-ca.cer`, `ca/document-signing-ca.cer`, `crl/root-ca.crl`, and `crl/document-signing-ca.crl`. Signer filenames contain a normalized role plus serial to avoid person names or email addresses in URL paths.
+
+All writes are public-only and atomic. `SHA256SUMS` covers every public file except itself in stable lexical order. The generated JSON and HTML distinguish valid, expiring, expired, and revoked signers. Historical public certificates remain available because old signed documents may need them.
+
+Private keys, passphrases, PKCS#12 files, CA database files, requests, and application logs are forbidden under this root.
+
