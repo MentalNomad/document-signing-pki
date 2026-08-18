@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Publication status</h1>
+<dl class="summary"><dt>State revision</dt><dd>{{ publication.state_revision }}</dd><dt>Published revision</dt><dd>{{ publication.publication_revision }}</dd><dt>Status</dt><dd>{% if publication.current %}<span class="good">Current</span>{% else %}<span class="bad">Rebuild required</span>{% endif %}</dd><dt>Public path</dt><dd><code>{{ publication.public_dir }}</code></dd></dl>
+<p>The complete public directory should be mirrored unchanged to both configured publication hosts. It never contains private keys or PKCS#12 files.</p>
+<form method="post" action="/publication/rebuild"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Rebuild public files from state</button></form>
+{% endblock %}
+

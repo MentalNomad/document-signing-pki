@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Initial offline PKI setup</h1>
+<div class="alert danger"><strong>Run this on loopback with networking disabled.</strong> The Root and Issuing CA private keys will be displayed once. The Root key should then remain offline and should not be supplied to the normal administration service.</div>
+<form method="post" action="/setup" autocomplete="off" class="stacked-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <fieldset><legend>Organization</legend><div class="form-grid"><label>Country code <input name="country" value="US" minlength="2" maxlength="2" required></label><label>State/province <input name="state_or_province" value="Virginia" required></label><label>Locality <input name="locality" required></label><label>Exact organization name <input name="organization" required></label><label>PKI contact email <input type="email" name="contact_email" required></label></div></fieldset>
+  <fieldset><legend>CA identities</legend><div class="form-grid"><label>Root CA common name <input name="root_common_name" required placeholder="Organization Root CA 2026"></label><label>Issuing CA common name <input name="issuing_common_name" required placeholder="Organization Document Signing CA 2026"></label><label>Primary publication host <input name="primary_host" value="pki.ourdomain.org" required></label><label>Backup publication host <input name="backup_host" value="pki.otherdomain.org" required></label></div></fieldset>
+  <fieldset><legend>One-time encrypted CA keys</legend><div class="form-grid"><label>Root key passphrase <input type="password" name="root_passphrase" minlength="12" required autocomplete="new-password"></label><label>Confirm Root passphrase <input type="password" name="root_passphrase_confirm" minlength="12" required autocomplete="new-password"></label><label>Issuing key passphrase <input type="password" name="issuing_passphrase" minlength="12" required autocomplete="new-password"></label><label>Confirm Issuing passphrase <input type="password" name="issuing_passphrase_confirm" minlength="12" required autocomplete="new-password"></label></div></fieldset>
+  <label class="check"><input type="checkbox" name="setup_confirm" value="yes" required> I am prepared to save both CA keys now and understand they cannot be recovered.</label><button type="submit">Create PKI</button>
+</form>
+{% endblock %}

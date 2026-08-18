@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><div><h1>Dashboard</h1><p>Current certificate and publication state.</p></div><a class="button" href="/issue">Issue certificate</a></div>
+<div class="metrics">
+  <article><strong>{{ counts['valid'] }}</strong><span>Valid</span></article>
+  <article><strong>{{ counts['expiring soon'] }}</strong><span>Expiring soon</span></article>
+  <article><strong>{{ counts['expired'] }}</strong><span>Expired</span></article>
+  <article><strong>{{ counts['revoked'] }}</strong><span>Revoked</span></article>
+</div>
+{% if not publication.current %}<div class="alert danger">Public files are behind state revision {{ publication.state_revision }}. <a href="/publication">Rebuild publication</a>.</div>{% endif %}
+<section>
+  <div class="section-heading"><h2>Certificates</h2><a href="/certificates">View all</a></div>
+  {% include "certificate_table.html" %}
+</section>
+<section>
+  <h2>Recent audit events</h2>
+  <table><thead><tr><th>Time</th><th>Operation</th><th>Result</th><th>Revision</th></tr></thead>
+  <tbody>{% for event in audit %}<tr><td>{{ event.occurred_at }}</td><td>{{ event.operation }}</td><td>{{ event.result }}</td><td>{{ event.revision }}</td></tr>{% else %}<tr><td colspan="4">No events.</td></tr>{% endfor %}</tbody></table>
+</section>
+{% endblock %}
+

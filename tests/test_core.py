@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtensionOID
 
 from app.config import Settings
@@ -74,6 +75,12 @@ def test_issue_restart_revoke_and_openssl_verify(initialized_service):
     try:
         assert issued.certificate_serial == "2000"
         assert issued.pkcs12_bytes is not None
+        pfx_key, pfx_certificate, pfx_chain = pkcs12.load_key_and_certificates(
+            bytes(issued.pkcs12_bytes), b"PFX-Test-Passphrase-2026!"
+        )
+        assert pfx_key.key_size == 3072
+        assert pfx_certificate.serial_number == 0x2000
+        assert len(pfx_chain) == 2
         state = service.store.load()
         signer_record = next(c for c in state["certificates"] if c["role"] == "signer")
         signer = certificate_from_record(signer_record)
@@ -121,6 +128,7 @@ def test_issue_restart_revoke_and_openssl_verify(initialized_service):
         )
         assert result.crl_number == 0x2001
         assert restarted.inventory(status="revoked")[0]["id"] == issued.certificate_id
+        assert restarted.inspect_certificate(issued.certificate_id)["chain_valid"] is False
 
         crl = x509.load_der_x509_crl((public / "crl/document-signing-ca.crl").read_bytes())
         assert crl.get_revoked_certificate_by_serial_number(0x2000) is not None
@@ -206,10 +214,73 @@ def test_checksum_tampering_is_detected(initialized_service):
         service.store.load()
 
 
+def test_renewal_uses_new_key_and_does_not_revoke_old(initialized_service):
+    service, setup_secrets = initialized_service
+    original = issue_secretary(service, setup_secrets, pfx=False)
+    replacement = service.issue_signer(
+        IssueRequest(
+            signer=SignerIdentity(
+                common_name="Edward Example",
+                email="secretary@example.test",
+                organizational_unit="Corporate Secretary",
+                signer_role="Secretary",
+            ),
+            validity_days=730,
+            issuing_key_pem=bytearray(setup_secrets.private_keys["issuing-ca-private-key.pem"]),
+            issuing_key_passphrase=bytearray(ISSUING_PASSPHRASE.encode()),
+            output_key_passphrase=bytearray(b"Replacement-Test-Passphrase!"),
+            supersedes_id=original.certificate_id,
+        )
+    )
+    try:
+        state = service.store.load()
+        new_record = next(
+            item for item in state["certificates"] if item["id"] == replacement.certificate_id
+        )
+        assert replacement.certificate_serial == "2001"
+        assert new_record["supersedes_id"] == original.certificate_id
+        assert state["revocations"] == []
+        assert bytes(replacement.private_keys["signer-private-key.pem"]) != bytes(
+            original.private_keys["signer-private-key.pem"]
+        )
+    finally:
+        original.wipe()
+        replacement.wipe()
+
+
+def test_malformed_stored_certificate_is_flagged(initialized_service):
+    service, setup_secrets = initialized_service
+    issued = issue_secretary(service, setup_secrets, pfx=False)
+    try:
+        with service.store.operation_lock():
+            state = service.store.load()
+            record = next(
+                item for item in state["certificates"] if item["id"] == issued.certificate_id
+            )
+            record["certificate_der_b64"] = "bm90LWEtY2VydGlmaWNhdGU="
+            state["revision"] += 1
+            service.store.save(state)
+        malformed = service.inventory(status="malformed/unknown")
+        assert [item["id"] for item in malformed] == [issued.certificate_id]
+        with pytest.raises(OperationError, match="malformed"):
+            service.inspect_certificate(issued.certificate_id)
+    finally:
+        issued.wipe()
+
+
 def test_test_mode_requires_separate_named_paths(tmp_path):
     with pytest.raises(ValueError, match="test-specific"):
         Settings(
             state_dir=tmp_path / "state",
             public_dir=tmp_path / "public",
             test_mode=True,
+        ).validate()
+
+
+def test_partial_authentication_configuration_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="configured together"):
+        Settings(
+            state_dir=tmp_path / "state",
+            public_dir=tmp_path / "public",
+            admin_username="incomplete",
         ).validate()

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ heading }}</h1>
+{% if renewal %}<div class="alert warning">A new keypair is the default. The existing certificate will not be revoked automatically.</div>{% endif %}
+<div class="alert private"><strong>Use a Private/Incognito window.</strong> The new private key will be shown once and cannot be recovered. Browser and operating-system memory erasure cannot be guaranteed.</div>
+<form method="post" action="{{ action }}" autocomplete="off" class="stacked-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <fieldset><legend>Signer identity</legend>
+    <div class="form-grid">
+      <label>Person's exact name <input name="common_name" required maxlength="128" value="{{ values.common_name or '' }}"></label>
+      <label>Official email <input type="email" name="email" required maxlength="254" value="{{ values.email or '' }}"></label>
+      <label>Organizational title <input name="organizational_unit" required maxlength="128" value="{{ values.organizational_unit or '' }}" placeholder="Corporate Secretary"></label>
+      <label>Filename/display role <input name="signer_role" required maxlength="64" value="{{ values.signer_role or '' }}" placeholder="Secretary"></label>
+      <label>Validity in days <input type="number" name="validity_days" min="1" max="1095" value="730" required></label>
+    </div>
+  </fieldset>
+  <fieldset><legend>Issuing CA authorization</legend>
+    <label>Encrypted Issuing CA private key <textarea name="issuing_key" rows="8" required autocomplete="off" spellcheck="false"></textarea></label>
+    <label>Issuing CA key passphrase <input type="password" name="issuing_passphrase" autocomplete="new-password"></label>
+  </fieldset>
+  <fieldset><legend>One-time signer output</legend>
+    <div class="form-grid"><label>New private-key passphrase <input type="password" name="output_passphrase" required minlength="12" autocomplete="new-password"></label><label>Confirm passphrase <input type="password" name="output_passphrase_confirm" required minlength="12" autocomplete="new-password"></label></div>
+    <label class="check"><input type="checkbox" name="create_pkcs12" value="yes" data-reveal="pkcs12-options"> Create an encrypted PKCS#12/PFX for Windows and LibreOffice</label>
+    <div id="pkcs12-options" class="conditional"><label>PKCS#12 password <input type="password" name="pkcs12_passphrase" minlength="12" autocomplete="new-password"></label></div>
+  </fieldset>
+  <details><summary>Advanced: reuse an existing signer key</summary><div class="alert warning">Key reuse extends the exposure of the old key. Supply it only after an explicit policy decision.</div><label class="check"><input type="checkbox" name="reuse_existing_key" value="yes" data-reveal="reuse-options"> Reuse a supplied signer key</label><div id="reuse-options" class="conditional"><label>Existing encrypted signer key <textarea name="existing_signer_key" rows="7" autocomplete="off" spellcheck="false"></textarea></label><label>Existing signer-key passphrase <input type="password" name="existing_signer_passphrase" autocomplete="new-password"></label></div></details>
+  <button type="submit">{% if renewal %}Create replacement credential{% else %}Issue certificate{% endif %}</button>
+</form>
+{% endblock %}
+

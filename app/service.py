@@ -57,6 +57,8 @@ class IssueRequest:
     supersedes_id: int | None = None
     existing_signer_key_pem: bytearray | None = None
     existing_signer_key_passphrase: bytearray | None = None
+    issuance_time: datetime | None = None
+    signer_key_size: int = 3072
 
 
 @dataclass(slots=True)
@@ -234,6 +236,8 @@ class PKIService:
                     pkcs12_passphrase=request.pkcs12_passphrase,
                     root_certificate=root_cert,
                     existing_private_key=existing_key,
+                    now=request.issuance_time,
+                    signer_key_size=request.signer_key_size,
                 )
                 if not certificate_signature_valid(issued.certificate, issuing_cert):
                     raise OperationError("new signer certificate failed signature verification")
@@ -417,10 +421,15 @@ class PKIService:
             revocation = revocations.get(row["id"])
             row["revoked_at"] = revocation["revoked_at"] if revocation else None
             row["revocation_reason"] = revocation["reason"] if revocation else None
-            row["status"] = derived_status(row, expiring_days=self.settings.expiring_days)
-            row["days_remaining"] = (
-                datetime.fromisoformat(row["not_after"]) - datetime.now(UTC)
-            ).days
+            try:
+                certificate_from_record(row)
+                row["status"] = derived_status(row, expiring_days=self.settings.expiring_days)
+                row["days_remaining"] = (
+                    datetime.fromisoformat(row["not_after"]) - datetime.now(UTC)
+                ).days
+            except (CryptoOperationError, ValueError, TypeError):
+                row["status"] = "malformed/unknown"
+                row["days_remaining"] = None
             haystack = " ".join(
                 str(row.get(field) or "")
                 for field in ("common_name", "email", "signer_role", "organizational_unit")
@@ -442,23 +451,43 @@ class PKIService:
     def inspect_certificate(self, certificate_id: int) -> dict[str, Any]:
         state = self.store.load()
         row = self._certificate_by_id(state, certificate_id)
-        certificate = certificate_from_record(row)
+        try:
+            certificate = certificate_from_record(row)
+        except CryptoOperationError as exc:
+            raise OperationError("stored certificate is malformed and cannot be inspected") from exc
         details = certificate_details(certificate)
+        now = utc_now()
+        within_validity = certificate.not_valid_before_utc <= now <= certificate.not_valid_after_utc
+        revoked = any(item["certificate_id"] == certificate_id for item in state["revocations"])
         if row["role"] == "root_ca":
-            chain_valid = certificate_signature_valid(certificate, certificate)
+            chain_valid = certificate_signature_valid(certificate, certificate) and within_validity
             command = "openssl verify -CAfile ca/root-ca.pem ca/root-ca.pem"
         elif row["role"] == "issuing_ca":
             root = certificate_from_record(self._one_role(state, "root_ca"))
-            chain_valid = certificate_signature_valid(certificate, root)
+            chain_valid = (
+                certificate_signature_valid(certificate, root)
+                and certificate_signature_valid(root, root)
+                and within_validity
+                and root.not_valid_before_utc <= now <= root.not_valid_after_utc
+            )
             command = "openssl verify -CAfile ca/root-ca.pem ca/document-signing-ca.pem"
         else:
             issuing = certificate_from_record(self._one_role(state, "issuing_ca"))
-            chain_valid = certificate_signature_valid(certificate, issuing)
+            root = certificate_from_record(self._one_role(state, "root_ca"))
+            chain_valid = (
+                certificate_signature_valid(certificate, issuing)
+                and certificate_signature_valid(issuing, root)
+                and within_validity
+                and issuing.not_valid_before_utc <= now <= issuing.not_valid_after_utc
+                and root.not_valid_before_utc <= now <= root.not_valid_after_utc
+                and not revoked
+            )
             command = (
                 "openssl verify -CAfile ca/root-ca.pem "
                 "-untrusted ca/document-signing-ca.pem certs/<certificate>.pem"
             )
         details["chain_valid"] = chain_valid
+        details["revoked"] = revoked
         details["openssl_command"] = command
         details["state"] = {
             key: value for key, value in row.items() if key != "certificate_der_b64"

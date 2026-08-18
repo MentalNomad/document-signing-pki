@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="narrow">
+  <h1>Administrator sign in</h1>
+  <p>This service is restricted to trusted PKI administrators.</p>
+  {% if error %}<div class="alert danger">{{ error }}</div>{% endif %}
+  <form method="post" action="/login" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Username <input name="username" required autocomplete="username"></label>
+    <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
+    <button type="submit">Sign in</button>
+  </form>
+</section>
+{% endblock %}
+

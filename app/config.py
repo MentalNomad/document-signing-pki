@@ -76,6 +76,11 @@ class Settings:
             raise ConfigurationError(
                 "test mode requires visibly test-specific storage directory names"
             )
+        auth_values = (self.admin_username, self.admin_password_hash, self.session_secret)
+        if any(auth_values) and not all(auth_values):
+            raise ConfigurationError(
+                "administrator username, password hash, and session secret must be configured together"
+            )
         if not self.is_loopback:
             if not self.authentication_enabled:
                 raise ConfigurationError(

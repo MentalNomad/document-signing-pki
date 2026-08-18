@@ -462,6 +462,17 @@ def certificate_details(certificate: x509.Certificate) -> dict[str, Any]:
     public_key = certificate.public_key()
     basic = certificate.extensions.get_extension_for_oid(ExtensionOID.BASIC_CONSTRAINTS).value
     usage = certificate.extensions.get_extension_for_oid(ExtensionOID.KEY_USAGE).value
+    ski = certificate.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_KEY_IDENTIFIER).value
+    try:
+        aki = certificate.extensions.get_extension_for_oid(
+            ExtensionOID.AUTHORITY_KEY_IDENTIFIER
+        ).value.key_identifier
+    except x509.ExtensionNotFound:
+        aki = None
+    subject_emails = [
+        attribute.value
+        for attribute in certificate.subject.get_attributes_for_oid(NameOID.EMAIL_ADDRESS)
+    ]
     details: dict[str, Any] = {
         "subject": certificate.subject.rfc4514_string(),
         "issuer": certificate.issuer.rfc4514_string(),
@@ -474,9 +485,13 @@ def certificate_details(certificate: x509.Certificate) -> dict[str, Any]:
         "not_after": certificate.not_valid_after_utc.isoformat(),
         "basic_constraints": {"ca": basic.ca, "path_length": basic.path_length},
         "key_usage": _key_usage_names(usage),
+        "subject_key_identifier": colon_hex(ski.digest),
+        "authority_key_identifier": colon_hex(aki) if aki else None,
         "extended_key_usage": [],
         "aia": [],
         "crl_distribution_points": [],
+        "email_fields": subject_emails,
+        "subject_alternative_names": [],
     }
     try:
         eku = certificate.extensions.get_extension_for_oid(ExtensionOID.EXTENDED_KEY_USAGE).value
@@ -497,6 +512,14 @@ def certificate_details(certificate: x509.Certificate) -> dict[str, Any]:
         details["crl_distribution_points"] = [
             name.value for point in points for name in (point.full_name or [])
         ]
+    except x509.ExtensionNotFound:
+        pass
+    try:
+        san = certificate.extensions.get_extension_for_oid(
+            ExtensionOID.SUBJECT_ALTERNATIVE_NAME
+        ).value
+        details["subject_alternative_names"] = [str(value) for value in san]
+        details["email_fields"].extend(san.get_values_for_type(x509.RFC822Name))
     except x509.ExtensionNotFound:
         pass
     return details

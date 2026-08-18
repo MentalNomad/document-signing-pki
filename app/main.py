@@ -1,0 +1,601 @@
+from __future__ import annotations
+
+import base64
+import secrets
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
+
+from app.config import Settings
+from app.crypto import PKIIdentity, SignerIdentity, wipe
+from app.security import (
+    LoginLimiter,
+    authenticated,
+    csrf_token,
+    require_admin,
+    require_loopback_request,
+    verify_admin_password,
+    verify_csrf,
+)
+from app.service import IssueRequest, OperationError, PKIService, SetupRequest
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    service = PKIService(settings)
+    application = FastAPI(
+        title="Corporate Secretary PKI Administration",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    session_secret = settings.session_secret or secrets.token_urlsafe(48)
+    application.add_middleware(
+        SessionMiddleware,
+        secret_key=session_secret,
+        session_cookie="corpsec_admin_session",
+        max_age=30 * 60,
+        same_site="strict",
+        https_only=bool(settings.external_url),
+    )
+    application.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+    application.state.settings = settings
+    application.state.service = service
+    application.state.login_limiter = LoginLimiter()
+
+    @application.middleware("http")
+    async def security_headers(request: Request, call_next):
+        if not settings.is_loopback and request.url.scheme != "https":
+            return HTMLResponse("TLS is required", status_code=400)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+            "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; "
+            "object-src 'none'"
+        )
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        )
+        if request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
+
+    @application.exception_handler(OperationError)
+    async def operation_error(request: Request, exc: OperationError):
+        return _render(
+            request,
+            settings,
+            service,
+            "error.html",
+            status_code=400,
+            title="Operation could not be completed",
+            message=str(exc),
+        )
+
+    @application.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        if exc.status_code == 401:
+            return RedirectResponse("/login", status_code=303)
+        return _render(
+            request,
+            settings,
+            service,
+            "error.html",
+            status_code=exc.status_code,
+            title="Request rejected",
+            message=str(exc.detail),
+        )
+
+    @application.get("/healthz", response_class=HTMLResponse)
+    async def health() -> HTMLResponse:
+        return HTMLResponse("ok")
+
+    @application.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request):
+        if authenticated(request, settings):
+            return RedirectResponse("/", status_code=303)
+        return _render(request, settings, service, "login.html", title="Administrator sign in")
+
+    @application.post("/login", response_class=HTMLResponse)
+    async def login(request: Request):
+        form = await request.form()
+        verify_csrf(request, form)
+        address = request.client.host if request.client else "unknown"
+        limiter: LoginLimiter = application.state.login_limiter
+        if not limiter.allow(address):
+            raise HTTPException(status_code=429, detail="too many failed sign-in attempts")
+        username = _field(form, "username", 128)
+        password = _raw_field(form, "password", 1024)
+        if not settings.authentication_enabled:
+            raise HTTPException(
+                status_code=400, detail="application authentication is not configured"
+            )
+        if username != settings.admin_username or not verify_admin_password(
+            settings.admin_password_hash or "", password
+        ):
+            return _render(
+                request,
+                settings,
+                service,
+                "login.html",
+                status_code=401,
+                title="Administrator sign in",
+                error="Invalid administrator credentials",
+            )
+        limiter.clear(address)
+        request.session.clear()
+        request.session["authenticated"] = True
+        csrf_token(request)
+        return RedirectResponse("/", status_code=303)
+
+    @application.post("/logout")
+    async def logout(request: Request):
+        form = await request.form()
+        verify_csrf(request, form)
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+
+    @application.get("/", response_class=HTMLResponse)
+    async def dashboard(request: Request):
+        require_admin(request, settings)
+        if not service.initialized:
+            return RedirectResponse("/setup", status_code=303)
+        inventory = service.inventory()
+        counts = {
+            name: sum(item["status"] == name for item in inventory)
+            for name in ("valid", "expiring soon", "expired", "revoked", "malformed/unknown")
+        }
+        return _render(
+            request,
+            settings,
+            service,
+            "dashboard.html",
+            title="Dashboard",
+            inventory=inventory,
+            counts=counts,
+            publication=service.publication_status(),
+            audit=service.audit_events(10),
+        )
+
+    @application.get("/certificates", response_class=HTMLResponse)
+    async def certificates(
+        request: Request, q: str = "", status: str = "", order: str = "not_after"
+    ):
+        require_admin(request, settings)
+        return _render(
+            request,
+            settings,
+            service,
+            "certificates.html",
+            title="Certificates",
+            inventory=service.inventory(query=q, status=status, order=order),
+            q=q,
+            selected_status=status,
+            order=order,
+        )
+
+    @application.get("/certificates/{certificate_id}", response_class=HTMLResponse)
+    async def certificate_detail(request: Request, certificate_id: int):
+        require_admin(request, settings)
+        return _render(
+            request,
+            settings,
+            service,
+            "certificate_detail.html",
+            title="Certificate inspection",
+            details=service.inspect_certificate(certificate_id),
+        )
+
+    @application.get("/issue", response_class=HTMLResponse)
+    async def issue_page(request: Request):
+        require_admin(request, settings)
+        _require_initialized(service)
+        return _render(
+            request,
+            settings,
+            service,
+            "issue.html",
+            title="Issue certificate",
+            values={},
+            action="/issue",
+            heading="Issue a document-signing certificate",
+        )
+
+    @application.post("/issue", response_class=HTMLResponse)
+    async def issue(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        result = service.issue_signer(_issue_request(form))
+        return _one_time_response(request, settings, service, result, "New signer credential")
+
+    @application.get("/certificates/{certificate_id}/renew", response_class=HTMLResponse)
+    async def renew_page(request: Request, certificate_id: int):
+        require_admin(request, settings)
+        record = next(
+            (item for item in service.inventory() if item["id"] == certificate_id),
+            None,
+        )
+        if record is None or record["role"] != "signer":
+            raise HTTPException(status_code=404, detail="signer certificate not found")
+        return _render(
+            request,
+            settings,
+            service,
+            "issue.html",
+            title="Renew or reissue certificate",
+            values=record,
+            action=f"/certificates/{certificate_id}/renew",
+            heading="Renew or reissue a signer certificate",
+            renewal=True,
+        )
+
+    @application.post("/certificates/{certificate_id}/renew", response_class=HTMLResponse)
+    async def renew(request: Request, certificate_id: int):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        issue_request = _issue_request(form, supersedes_id=certificate_id)
+        result = service.issue_signer(issue_request)
+        return _one_time_response(
+            request, settings, service, result, "Replacement signer credential"
+        )
+
+    @application.get("/revoke", response_class=HTMLResponse)
+    async def revoke_page(request: Request):
+        require_admin(request, settings)
+        signers = [item for item in service.inventory() if item["role"] == "signer"]
+        return _render(
+            request,
+            settings,
+            service,
+            "revoke_select.html",
+            title="Revoke certificates",
+            signers=signers,
+        )
+
+    @application.post("/revoke/review", response_class=HTMLResponse)
+    async def revoke_review(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        ids = [int(value) for value in form.getlist("certificate_id")]
+        reason = _field(form, "reason", 64)
+        selected = [item for item in service.inventory() if item["id"] in ids]
+        if not ids or len(selected) != len(set(ids)):
+            raise OperationError("select one or more valid signer certificates")
+        return _render(
+            request,
+            settings,
+            service,
+            "revoke_confirm.html",
+            title="Confirm revocation",
+            selected=selected,
+            reason=reason,
+        )
+
+    @application.post("/revoke/execute", response_class=HTMLResponse)
+    async def revoke_execute(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        if form.get("confirmed") != "yes":
+            raise OperationError("explicit revocation confirmation is required")
+        certificate_ids = [int(value) for value in form.getlist("certificate_id")]
+        reason = _field(form, "reason", 64)
+        issuing_key, issuing_passphrase = _ca_key_inputs(form)
+        result = service.revoke_signers(
+            certificate_ids,
+            reason,
+            issuing_key_pem=issuing_key,
+            issuing_key_passphrase=issuing_passphrase,
+        )
+        return _render(
+            request,
+            settings,
+            service,
+            "operation_result.html",
+            title="Certificates revoked",
+            heading="Revocation completed",
+            message=f"Published Issuing CA CRL {result.crl_number:X}.",
+            warnings=result.warnings,
+        )
+
+    @application.get("/crls", response_class=HTMLResponse)
+    async def crls_page(request: Request):
+        require_admin(request, settings)
+        state = service.store.load()
+        return _render(
+            request,
+            settings,
+            service,
+            "crls.html",
+            title="Certificate revocation lists",
+            crls=sorted(state["crls"], key=lambda item: item["id"], reverse=True),
+        )
+
+    @application.post("/crls/refresh", response_class=HTMLResponse)
+    async def refresh_crl(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        issuing_key, issuing_passphrase = _ca_key_inputs(form)
+        result = service.refresh_issuing_crl(
+            issuing_key_pem=issuing_key,
+            issuing_key_passphrase=issuing_passphrase,
+        )
+        return _render(
+            request,
+            settings,
+            service,
+            "operation_result.html",
+            title="CRL refreshed",
+            heading="Issuing CA CRL refreshed",
+            message=f"Published CRL {result.crl_number:X}.",
+            warnings=result.warnings,
+        )
+
+    @application.get("/setup", response_class=HTMLResponse)
+    async def setup_page(request: Request):
+        require_admin(request, settings)
+        require_loopback_request(request)
+        if service.initialized:
+            raise OperationError("the PKI store is already initialized")
+        return _render(
+            request,
+            settings,
+            service,
+            "setup.html",
+            title="Initial offline PKI setup",
+        )
+
+    @application.post("/setup", response_class=HTMLResponse)
+    async def setup(request: Request):
+        require_admin(request, settings)
+        require_loopback_request(request)
+        form = await request.form()
+        verify_csrf(request, form)
+        root_passphrase = _secret_bytes(form, "root_passphrase")
+        issuing_passphrase = None
+        try:
+            issuing_passphrase = _secret_bytes(form, "issuing_passphrase")
+            if _raw_field(form, "root_passphrase_confirm", 2048).encode() != bytes(root_passphrase):
+                raise OperationError("Root CA passphrases do not match")
+            if _raw_field(form, "issuing_passphrase_confirm", 2048).encode() != bytes(
+                issuing_passphrase
+            ):
+                raise OperationError("Issuing CA passphrases do not match")
+            if form.get("setup_confirm") != "yes":
+                raise OperationError("explicit acknowledgement of CA key custody is required")
+            result = service.setup(
+                SetupRequest(
+                    identity=PKIIdentity(
+                        country=_field(form, "country", 2),
+                        state_or_province=_field(form, "state_or_province", 128),
+                        locality=_field(form, "locality", 128),
+                        organization=_field(form, "organization", 256),
+                        root_common_name=_field(form, "root_common_name", 256),
+                        issuing_common_name=_field(form, "issuing_common_name", 256),
+                        contact_email=_field(form, "contact_email", 254),
+                        primary_host=_field(form, "primary_host", 253),
+                        backup_host=_field(form, "backup_host", 253),
+                    ),
+                    root_passphrase=root_passphrase,
+                    issuing_passphrase=issuing_passphrase,
+                )
+            )
+        except BaseException:
+            wipe(root_passphrase)
+            wipe(issuing_passphrase)
+            raise
+        return _one_time_response(request, settings, service, result, "CA private keys")
+
+    @application.get("/publication", response_class=HTMLResponse)
+    async def publication_page(request: Request):
+        require_admin(request, settings)
+        return _render(
+            request,
+            settings,
+            service,
+            "publication.html",
+            title="Publication status",
+            publication=service.publication_status(),
+        )
+
+    @application.post("/publication/rebuild", response_class=HTMLResponse)
+    async def publication_rebuild(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        service.rebuild_publication()
+        return RedirectResponse("/publication", status_code=303)
+
+    @application.get("/test-pki", response_class=HTMLResponse)
+    async def test_pki_page(request: Request):
+        require_admin(request, settings)
+        return _render(
+            request,
+            settings,
+            service,
+            "test_pki.html",
+            title="Disposable test PKI",
+        )
+
+    @application.get("/documentation", response_class=HTMLResponse)
+    async def documentation(request: Request):
+        require_admin(request, settings)
+        return _render(
+            request,
+            settings,
+            service,
+            "documentation.html",
+            title="Documentation",
+        )
+
+    return application
+
+
+def _render(
+    request: Request,
+    settings: Settings,
+    service: PKIService,
+    template_name: str,
+    *,
+    status_code: int = 200,
+    **context: Any,
+) -> HTMLResponse:
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    environment = getattr(request.app.state, "template_environment", None)
+    if environment is None:
+        environment = Environment(
+            loader=FileSystemLoader(BASE_DIR / "templates"),
+            autoescape=select_autoescape(("html", "xml")),
+        )
+        request.app.state.template_environment = environment
+    template = environment.get_template(template_name)
+    payload = {
+        "request": request,
+        "settings": settings,
+        "service": service,
+        "csrf_token": csrf_token(request),
+        "authenticated": authenticated(request, settings),
+        "initialized": service.initialized,
+        "test_mode": settings.test_mode,
+        **context,
+    }
+    return HTMLResponse(template.render(payload), status_code=status_code)
+
+
+def _one_time_response(
+    request: Request,
+    settings: Settings,
+    service: PKIService,
+    result,
+    heading: str,
+) -> HTMLResponse:
+    try:
+        private_keys = {
+            name: bytes(value).decode("ascii") for name, value in result.private_keys.items()
+        }
+        pfx_base64 = (
+            base64.b64encode(bytes(result.pkcs12_bytes)).decode("ascii")
+            if result.pkcs12_bytes is not None
+            else None
+        )
+        return _render(
+            request,
+            settings,
+            service,
+            "one_time_secrets.html",
+            title="One-time private material",
+            heading=heading,
+            private_keys=private_keys,
+            pfx_base64=pfx_base64,
+            certificate_fingerprint=result.certificate_fingerprint,
+            certificate_serial=result.certificate_serial,
+            warnings=result.warnings,
+        )
+    finally:
+        result.wipe()
+
+
+def _issue_request(form: Any, *, supersedes_id: int | None = None) -> IssueRequest:
+    reuse = form.get("reuse_existing_key") == "yes"
+    pfx_requested = form.get("create_pkcs12") == "yes"
+    output_passphrase = _secret_bytes(form, "output_passphrase")
+    allocated: list[bytearray | None] = [output_passphrase]
+    try:
+        if _raw_field(form, "output_passphrase_confirm", 2048).encode() != bytes(output_passphrase):
+            raise OperationError("signer private-key passphrases do not match")
+        pfx_passphrase = (
+            _optional_secret_bytes(form, "pkcs12_passphrase") if pfx_requested else None
+        )
+        allocated.append(pfx_passphrase)
+        if pfx_requested and pfx_passphrase is None:
+            raise OperationError("a PKCS#12 password is required when export is selected")
+        issuer_key = _secret_bytes(form, "issuing_key")
+        allocated.append(issuer_key)
+        issuer_passphrase = _optional_secret_bytes(form, "issuing_passphrase")
+        allocated.append(issuer_passphrase)
+        existing_key = _secret_bytes(form, "existing_signer_key") if reuse else None
+        allocated.append(existing_key)
+        existing_passphrase = (
+            _optional_secret_bytes(form, "existing_signer_passphrase") if reuse else None
+        )
+        allocated.append(existing_passphrase)
+        return IssueRequest(
+            signer=SignerIdentity(
+                common_name=_field(form, "common_name", 128),
+                email=_field(form, "email", 254),
+                organizational_unit=_field(form, "organizational_unit", 128),
+                signer_role=_field(form, "signer_role", 64),
+            ),
+            validity_days=int(_field(form, "validity_days", 5)),
+            issuing_key_pem=issuer_key,
+            issuing_key_passphrase=issuer_passphrase,
+            output_key_passphrase=output_passphrase,
+            pkcs12_passphrase=pfx_passphrase,
+            supersedes_id=supersedes_id,
+            existing_signer_key_pem=existing_key,
+            existing_signer_key_passphrase=existing_passphrase,
+        )
+    except BaseException:
+        for value in allocated:
+            wipe(value)
+        raise
+
+
+def _field(form: Any, name: str, maximum: int) -> str:
+    return _raw_field(form, name, maximum).strip()
+
+
+def _raw_field(form: Any, name: str, maximum: int) -> str:
+    value = str(form.get(name, ""))
+    if len(value) > maximum:
+        raise OperationError(f"{name.replace('_', ' ')} is too long")
+    return value
+
+
+def _secret_bytes(form: Any, name: str) -> bytearray:
+    value = str(form.get(name, ""))
+    if not value:
+        raise OperationError(f"{name.replace('_', ' ')} is required")
+    if len(value) > 131072:
+        raise OperationError(f"{name.replace('_', ' ')} exceeds the size limit")
+    return bytearray(value.encode("utf-8"))
+
+
+def _optional_secret_bytes(form: Any, name: str) -> bytearray | None:
+    value = str(form.get(name, ""))
+    if not value:
+        return None
+    if len(value) > 131072:
+        raise OperationError(f"{name.replace('_', ' ')} exceeds the size limit")
+    return bytearray(value.encode("utf-8"))
+
+
+def _ca_key_inputs(form: Any) -> tuple[bytearray, bytearray | None]:
+    key = _secret_bytes(form, "issuing_key")
+    try:
+        return key, _optional_secret_bytes(form, "issuing_passphrase")
+    except BaseException:
+        wipe(key)
+        raise
+
+
+def _require_initialized(service: PKIService) -> None:
+    if not service.initialized:
+        raise OperationError("initial PKI setup must be completed first")

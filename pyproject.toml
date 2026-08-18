@@ -46,4 +46,4 @@ select = ["E", "F", "I", "S", "UP", "B", "SIM"]
 ignore = ["E501", "S101"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S105", "S603", "S607"]
+"tests/**/*.py" = ["S104", "S105", "S106", "S603", "S607"]

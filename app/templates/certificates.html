@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><div><h1>Certificates</h1><p>Filter, sort, inspect, and renew public credentials.</p></div><a class="button" href="/issue">Issue certificate</a></div>
+<form class="filter-bar" method="get" action="/certificates">
+  <label>Search <input name="q" value="{{ q }}" placeholder="Name, email, or role"></label>
+  <label>Status <select name="status"><option value="">All</option>{% for value in ['valid','expiring soon','expired','revoked','malformed/unknown'] %}<option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+  <label>Sort <select name="order">{% for value,label in [('not_after','Expiration'),('common_name','Name'),('serial','Serial'),('role','Type')] %}<option value="{{ value }}" {% if order == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <button type="submit">Apply</button>
+</form>
+{% include "certificate_table.html" %}
+{% endblock %}
+

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} · Corporate Secretary PKI</title>
+  <link rel="stylesheet" href="/static/site.css">
+  <script src="/static/site.js" defer></script>
+</head>
+<body>
+  {% if test_mode %}<div class="test-banner" role="alert">TEST MODE — disposable credentials only</div>{% endif %}
+  <header class="site-header">
+    <a class="brand" href="/">Corporate Secretary PKI</a>
+    {% if authenticated %}
+    <nav aria-label="Main navigation">
+      {% if initialized %}
+      <a href="/">Dashboard</a>
+      <a href="/certificates">Certificates</a>
+      <a href="/issue">Issue</a>
+      <a href="/revoke">Revoke</a>
+      <a href="/crls">CRLs</a>
+      <a href="/publication">Publication</a>
+      {% else %}
+      <a href="/setup">Initial Setup</a>
+      {% endif %}
+      <a href="/test-pki">Test PKI</a>
+      <a href="/documentation">Documentation</a>
+    </nav>
+    <form class="logout" action="/logout" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="link-button" type="submit">Sign out</button>
+    </form>
+    {% endif %}
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <footer>
+    Private keys are processed in RAM only. Memory erasure cannot be guaranteed by Python, the browser, or the operating system.
+  </footer>
+</body>
+</html>
+
