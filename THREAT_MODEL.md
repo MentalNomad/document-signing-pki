@@ -63,6 +63,7 @@ The administrator workstation, operating system, browser, server kernel, Python 
 | Duplicate serial/CRL number | Exclusive process lock, monotonic counters, and uniqueness validation before atomic snapshot replacement |
 | State corruption or partial write | Canonical JSON checksum, schema validation, same-filesystem temporary snapshot, file and directory `fsync`, atomic replacement |
 | State/publication drift | JSON snapshot is authoritative; publication is a deterministic rebuild with atomic public writes, checksums, and a revision marker |
+| Tampered maintenance backup | Full maintenance bundles carry an HMAC-SHA-256 verified with a separately stored maintenance-bundle secret |
 | Directory escape | Resolved absolute roots, safe generated filenames, no user-controlled output path segments |
 | Test/production collision | Explicit test-mode flag, separate resolved roots, path non-overlap guard, persistent TEST MODE banner |
 | Silent cryptographic regression | Certificate-profile assertions and independent OpenSSL verification after major operations |

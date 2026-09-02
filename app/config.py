@@ -24,6 +24,7 @@ class Settings:
     admin_username: str | None = None
     admin_password_hash: str | None = None
     session_secret: str | None = None
+    maintenance_bundle_secret: str | None = None
     expiring_days: int = 60
     enable_initial_setup: bool = True
 
@@ -42,6 +43,7 @@ class Settings:
             admin_username=os.environ.get("CORPSEC_ADMIN_USERNAME") or None,
             admin_password_hash=os.environ.get("CORPSEC_ADMIN_PASSWORD_HASH") or None,
             session_secret=os.environ.get("CORPSEC_SESSION_SECRET") or None,
+            maintenance_bundle_secret=os.environ.get("CORPSEC_MAINTENANCE_BUNDLE_SECRET") or None,
             expiring_days=int(os.environ.get("CORPSEC_EXPIRING_DAYS", "60")),
             enable_initial_setup=_bool_env("CORPSEC_ENABLE_INITIAL_SETUP", True),
         )
@@ -60,6 +62,10 @@ class Settings:
     @property
     def authentication_enabled(self) -> bool:
         return bool(self.admin_username and self.admin_password_hash and self.session_secret)
+
+    @property
+    def bundle_integrity_secret(self) -> str | None:
+        return self.maintenance_bundle_secret
 
     def validate(self) -> None:
         state = self.state_dir.resolve()
@@ -81,6 +87,8 @@ class Settings:
             raise ConfigurationError(
                 "administrator username, password hash, and session secret must be configured together"
             )
+        if self.maintenance_bundle_secret and len(self.maintenance_bundle_secret) < 32:
+            raise ConfigurationError("maintenance bundle secret must be at least 32 characters")
         if not self.is_loopback:
             if not self.authentication_enabled:
                 raise ConfigurationError(

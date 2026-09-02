@@ -16,7 +16,7 @@ from app.service import IssueRequest, PKIService, SetupRequest
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="corpsec-pki")
+    parser = argparse.ArgumentParser(prog="document-signing-pki")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     serve = subcommands.add_parser("serve", help="run the administrative service")

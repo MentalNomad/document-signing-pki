@@ -18,6 +18,7 @@ Python, OpenSSL, `cryptography`, browsers, and general-purpose operating systems
 - Do not expose the service directly to the public Internet.
 - LAN access must use an organization-controlled HTTPS reverse proxy and application authentication.
 - Configure the administrator username, Argon2 password hash, and session secret together. The service rejects incomplete or unsafe non-loopback configurations.
+- Configure a separate `CORPSEC_MAINTENANCE_BUNDLE_SECRET` of at least 32 random characters before exporting or importing full maintenance bundles. Keep it outside the bundle and make it available to a replacement maintenance host through approved secret management.
 - Keep the state path and public path separate. The application rejects overlapping roots.
 - Run initial Root setup offline on loopback. Disable initial setup afterward.
 - Keep the Root key offline. Ordinary issuance and revocation require only the Issuing CA key.

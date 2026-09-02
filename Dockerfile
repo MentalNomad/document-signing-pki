@@ -15,7 +15,7 @@ RUN apt-get update \
     && useradd --uid ${APP_UID} --gid ${APP_GID} --create-home --shell /usr/sbin/nologin corpsec
 
 WORKDIR /opt/corpsec-pki
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY app ./app
 RUN python -m pip install . \
     && mkdir -p /var/lib/corpsec-pki /srv/pki-public \
@@ -33,5 +33,4 @@ EXPOSE 8443
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/healthz', timeout=3).read()"]
 
-CMD ["corpsec-pki", "serve"]
-
+CMD ["document-signing-pki", "serve"]

@@ -1,4 +1,5 @@
 .env
+.env.*
 .venv/
 __pycache__/
 *.py[cod]
@@ -12,10 +13,19 @@ build/
 .ruff_cache/
 .idea/
 .vscode/
+.DS_Store
+Thumbs.db
+*.log
 state/
 pki-public/
 test-output/
+test-runtime/
+production-state/
+production-pki-public/
+docker-compose.test-lan.yml
 *.key
 *.key.pem
 *.p12
 *.pfx
+corpsec-pki-*.zip
+document-signing-pki-*.zip

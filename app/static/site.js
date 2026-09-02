@@ -34,6 +34,35 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  for (const form of document.querySelectorAll(".bundle-import")) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const file = form.querySelector('input[type="file"][name="bundle"]')?.files?.[0];
+      const token = form.querySelector('input[name="csrf_token"]')?.value;
+      const replace = form.querySelector('input[name="replace_existing"]')?.checked;
+      if (!file || !token || !replace) return;
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) submit.disabled = true;
+      try {
+        const response = await fetch(form.dataset.endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/zip",
+            "X-CSRF-Token": token,
+            "X-Corpsec-Replace": "yes",
+          },
+          body: await file.arrayBuffer(),
+          credentials: "same-origin",
+        });
+        document.open();
+        document.write(await response.text());
+        document.close();
+      } finally {
+        if (submit) submit.disabled = false;
+      }
+    });
+  }
+
   const secured = document.getElementById("secured-material");
   if (secured) {
     window.addEventListener("beforeunload", (event) => {

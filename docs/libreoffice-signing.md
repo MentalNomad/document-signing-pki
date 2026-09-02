@@ -15,6 +15,13 @@ Transfer the PFX through encrypted removable media or another authenticated encr
 5. Separately obtain `ca/root-ca.cer`, compare its SHA-256 fingerprint over an independent channel, and deliberately install it in Trusted Root Certification Authorities only on organization-controlled systems.
 6. Verify in PowerShell that the signer certificate reports `HasPrivateKey : True`.
 
+The signer certificate should appear under `certmgr.msc` → **Personal** → **Certificates**. Inspect likely signer certificates in PowerShell with:
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\My |
+  Format-List Subject,Issuer,SerialNumber,Thumbprint,NotBefore,NotAfter,HasPrivateKey
+```
+
 External recipients must follow their own trust policy. Do not instruct a bank or other third party to install the private Root unless its security policy authorizes that action.
 
 ## Sign a PDF
@@ -30,6 +37,8 @@ LibreOffice does not request AIA or CRL URLs during signing. Both redundant loca
 7. Export under a new signed filename; do not overwrite the unsigned final record.
 
 An existing PDF can be signed through **File → Digital Signatures → Sign Existing PDF**.
+
+Configure an approved RFC 3161 timestamp authority under **Tools → Options → LibreOffice → Security → TSAs**. A private organizational CA does not itself provide a trusted timestamp; document the TSA operator, URL, certificate chain, terms, and test results.
 
 ## Validate independently
 
@@ -55,4 +64,3 @@ openssl x509 -in pki-public/certs/<signer-file>.pem -noout -text
 ```
 
 Record the signed PDF's SHA-256 hash, signing time, signer serial/fingerprint, authorizing resolution, timestamp authority, recipient, and transmission method.
-

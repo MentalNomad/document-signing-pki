@@ -18,6 +18,7 @@ fi
 "$PYTEST" -q
 
 release_tmp=$(mktemp -d)
+release_port=$("$PYTHON" -c 'import socket; listener = socket.socket(); listener.bind(("127.0.0.1", 0)); print(listener.getsockname()[1]); listener.close()')
 container_name="corpsec-pki-release-$$"
 service_name="corpsec-pki-service-$$"
 cleanup() {
@@ -46,6 +47,7 @@ if docker history --no-trunc corpsec-pki:release-test | grep -Ei '(BEGIN [A-Z ]*
 fi
 
 docker run --detach --name "$service_name" --network host --read-only \
+  --env CORPSEC_PORT="$release_port" \
   --cap-drop ALL --security-opt no-new-privileges:true \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m,mode=0700,uid=10001,gid=10001 \
   --tmpfs /var/lib/corpsec-pki:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=10001,gid=10001 \
@@ -53,7 +55,7 @@ docker run --detach --name "$service_name" --network host --read-only \
   corpsec-pki:release-test >/dev/null
 
 attempt=0
-until "$PYTHON" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/healthz', timeout=2).read()" >/dev/null 2>&1; do
+until "$PYTHON" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$release_port/healthz', timeout=2).read()" >/dev/null 2>&1; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 10 ]; then
     docker logs "$service_name" >&2
@@ -61,7 +63,7 @@ until "$PYTHON" -c "import urllib.request; urllib.request.urlopen('http://127.0.
   fi
   sleep 1
 done
-"$PYTHON" -c "import urllib.request; assert b'Initial offline PKI setup' in urllib.request.urlopen('http://127.0.0.1:8443/setup', timeout=3).read()"
-"$PYTHON" -c "import urllib.request; assert b'color-scheme' in urllib.request.urlopen('http://127.0.0.1:8443/static/site.css', timeout=3).read()"
+"$PYTHON" -c "import urllib.request; assert b'Initial offline PKI setup' in urllib.request.urlopen('http://127.0.0.1:$release_port/setup', timeout=3).read()"
+"$PYTHON" -c "import urllib.request; assert b'color-scheme' in urllib.request.urlopen('http://127.0.0.1:$release_port/static/site.css', timeout=3).read()"
 
 echo "release tests passed"

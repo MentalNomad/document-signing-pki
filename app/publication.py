@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives import serialization
 
 from app.crypto import certificate_from_record
 
+TRANSACTION_BACKUP_PREFIX = ".maintenance-backup-"
+
 
 class PublicationError(RuntimeError):
     """Raised when a public-only publication invariant is violated."""
@@ -123,6 +125,8 @@ class PublicationBuilder:
             if not path.is_file() or path.name == "SHA256SUMS" or ".tmp" in path.name:
                 continue
             relative = path.relative_to(self.public_root).as_posix()
+            if any(part.startswith(TRANSACTION_BACKUP_PREFIX) for part in Path(relative).parts):
+                continue
             lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{relative}")
         self._write("SHA256SUMS", ("\n".join(lines) + "\n").encode("ascii"))
 

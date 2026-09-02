@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ title }} · Corporate Secretary PKI</title>
+  <title>{{ title }} · Document Signing PKI</title>
   <link rel="stylesheet" href="/static/site.css">
   <script src="/static/site.js" defer></script>
 </head>
 <body>
   {% if test_mode %}<div class="test-banner" role="alert">TEST MODE — disposable credentials only</div>{% endif %}
   <header class="site-header">
-    <a class="brand" href="/">Corporate Secretary PKI</a>
+    <a class="brand" href="/">Document Signing PKI</a>
     {% if authenticated %}
     <nav aria-label="Main navigation">
       {% if initialized %}
@@ -24,6 +24,7 @@
       {% else %}
       <a href="/setup">Initial Setup</a>
       {% endif %}
+      <a href="/maintenance">Maintenance</a>
       <a href="/test-pki">Test PKI</a>
       <a href="/documentation">Documentation</a>
     </nav>

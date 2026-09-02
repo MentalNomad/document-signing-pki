@@ -1,19 +1,19 @@
 <div class="table-wrap">
 <table>
-  <thead><tr><th>Assignee</th><th>Organization/title</th><th>Type</th><th>Serial</th><th>SHA-256 fingerprint / SKI</th><th>Issuer</th><th>Validity</th><th>Days</th><th>Status/revocation</th><th></th></tr></thead>
+  <thead><tr><th>Assignee</th><th>Organization/title</th><th>Type</th><th>Validity</th><th>Days</th><th>Status/revocation</th><th>Actions</th><th>Serial</th><th>SHA-256 fingerprint / SKI</th><th>Issuer</th></tr></thead>
   <tbody>
   {% for cert in inventory %}
   <tr class="status-{{ cert.status|replace(' ', '-')|replace('/', '-') }}">
     <td><strong>{{ cert.common_name }}</strong>{% if cert.email %}<br><small>{{ cert.email }}</small>{% endif %}</td>
     <td>{{ cert.organization }}{% if cert.organizational_unit %}<br><small>{{ cert.organizational_unit }}</small>{% endif %}</td>
     <td>{{ cert.signer_role or cert.role|replace('_', ' ') }}</td>
-    <td><code>{{ cert.serial_hex }}</code></td>
-    <td><code>{{ cert.fingerprint_sha256 }}</code><br><small>SKI: <code>{{ cert.subject_key_identifier }}</code></small></td>
-    <td>{{ cert.issuer }}{% if cert.issuer_fingerprint %}<br><small><code>{{ cert.issuer_fingerprint }}</code></small>{% endif %}</td>
     <td>{{ cert.not_before[:10] }}<br>to {{ cert.not_after[:10] }}</td>
     <td>{{ cert.days_remaining }}</td>
     <td><span class="status">{{ cert.status }}</span>{% if cert.revoked_at %}<br><small>{{ cert.revoked_at }} · {{ cert.revocation_reason }}</small>{% endif %}</td>
-    <td><a href="/certificates/{{ cert.id }}">Inspect</a>{% if cert.role == 'signer' %} · <a href="/certificates/{{ cert.id }}/renew">Renew</a>{% endif %}</td>
+    <td class="actions"><a href="/certificates/{{ cert.id }}">Inspect</a>{% if cert.role == 'signer' %} · <a href="/certificates/{{ cert.id }}/renew">Renew</a>{% endif %}</td>
+    <td class="identifier"><code>{{ cert.serial_hex }}</code></td>
+    <td class="identifier"><code>{{ cert.fingerprint_sha256 }}</code><br><small>SKI: <code>{{ cert.subject_key_identifier }}</code></small></td>
+    <td class="identifier">{{ cert.issuer }}{% if cert.issuer_fingerprint %}<br><small><code>{{ cert.issuer_fingerprint }}</code></small>{% endif %}</td>
   </tr>
   {% else %}<tr><td colspan="10">No certificates found.</td></tr>{% endfor %}
   </tbody>

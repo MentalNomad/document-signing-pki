@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import re
 
-from starlette.testclient import TestClient
+import httpx2
+import pytest
+from fastapi import HTTPException, Request
 
+import app.main as main_module
 from app.cli import create_demo
 from app.config import Settings
 from app.crypto import PKIIdentity
 from app.main import create_app
 from app.security import hash_admin_password
 from app.service import SetupRequest
-from tests.conftest import ISSUING_PASSPHRASE, ROOT_PASSPHRASE
+from tests.conftest import ISSUING_PASSPHRASE, MAINTENANCE_BUNDLE_SECRET, ROOT_PASSPHRASE
 
 
 def _csrf(html: str) -> str:
@@ -19,11 +22,20 @@ def _csrf(html: str) -> str:
     return match.group(1)
 
 
+def _client(app, *, base_url: str = "http://testserver") -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app, client=("testclient", 50000)),
+        base_url=base_url,
+        follow_redirects=True,
+    )
+
+
 def _initialized_app(tmp_path):
     settings = Settings(
         state_dir=tmp_path / "test-web-state",
         public_dir=tmp_path / "test-web-public",
         test_mode=True,
+        maintenance_bundle_secret=MAINTENANCE_BUNDLE_SECRET,
     )
     app = create_app(settings)
     service = app.state.service
@@ -49,20 +61,21 @@ def _initialized_app(tmp_path):
     return app, service, setup
 
 
-def test_security_headers_csrf_and_one_time_secret(tmp_path):
+@pytest.mark.anyio
+async def test_security_headers_csrf_and_one_time_secret(tmp_path):
     app, service, setup = _initialized_app(tmp_path)
     try:
-        with TestClient(app) as client:
-            page = client.get("/issue")
+        async with _client(app) as client:
+            page = await client.get("/issue")
             assert page.status_code == 200
             assert 'value="Web Test Organization" readonly' in page.text
             assert page.headers["cache-control"].startswith("no-store")
             assert "default-src 'none'" in page.headers["content-security-policy"]
             assert page.headers["x-frame-options"] == "DENY"
 
-            rejected = client.post("/issue", data={})
+            rejected = await client.post("/issue", data={})
             assert rejected.status_code == 403
-            oversized = client.post(
+            oversized = await client.post(
                 "/issue",
                 content=b"x" * 524289,
                 headers={"content-type": "application/x-www-form-urlencoded"},
@@ -71,7 +84,7 @@ def test_security_headers_csrf_and_one_time_secret(tmp_path):
             assert oversized.headers["cache-control"].startswith("no-store")
 
             token = _csrf(page.text)
-            response = client.post(
+            response = await client.post(
                 "/issue",
                 data={
                     "csrf_token": token,
@@ -92,7 +105,7 @@ def test_security_headers_csrf_and_one_time_secret(tmp_path):
             assert "-----BEGIN ENCRYPTED PRIVATE KEY-----" not in response.headers.get(
                 "set-cookie", ""
             )
-            next_page = client.get("/certificates")
+            next_page = await client.get("/certificates")
             assert "-----BEGIN ENCRYPTED PRIVATE KEY-----" not in next_page.text
 
         for root in (service.settings.state_dir, service.settings.public_dir):
@@ -103,7 +116,8 @@ def test_security_headers_csrf_and_one_time_secret(tmp_path):
         setup.wipe()
 
 
-def test_non_loopback_authentication(tmp_path):
+@pytest.mark.anyio
+async def test_non_loopback_authentication(tmp_path):
     password = "Administrator-Test-Passphrase-2026!"
     settings = Settings(
         state_dir=tmp_path / "auth-state",
@@ -115,16 +129,16 @@ def test_non_loopback_authentication(tmp_path):
         session_secret="test-session-secret-value-that-is-long-enough",
     )
     app = create_app(settings)
-    with TestClient(app, base_url="https://pki-admin.example.test") as client:
-        login = client.get("/login")
+    async with _client(app, base_url="https://pki-admin.example.test") as client:
+        login = await client.get("/login")
         token = _csrf(login.text)
-        wrong = client.post(
+        wrong = await client.post(
             "/login",
             data={"csrf_token": token, "username": "pki-admin", "password": "wrong"},
         )
         assert wrong.status_code == 401
         token = _csrf(wrong.text)
-        accepted = client.post(
+        accepted = await client.post(
             "/login",
             data={"csrf_token": token, "username": "pki-admin", "password": password},
             follow_redirects=False,
@@ -136,7 +150,93 @@ def test_non_loopback_authentication(tmp_path):
         assert "secure" in cookie
 
 
-def test_demo_has_all_required_states_and_no_keys(tmp_path):
+@pytest.mark.anyio
+async def test_setup_page_allows_non_loopback_in_test_mode(tmp_path):
+    password = "Administrator-Test-Passphrase-2026!"
+    settings = Settings(
+        state_dir=tmp_path / "test-auth-state",
+        public_dir=tmp_path / "test-auth-public",
+        bind_host="0.0.0.0",
+        test_mode=True,
+        external_url="https://pki-admin.example.test",
+        admin_username="pki-admin",
+        admin_password_hash=hash_admin_password(password),
+        session_secret="test-session-secret-value-that-is-long-enough",
+    )
+    app = create_app(settings)
+    async with _client(app, base_url="https://pki-admin.example.test") as client:
+        login = await client.get("/login")
+        token = _csrf(login.text)
+        accepted = await client.post(
+            "/login",
+            data={"csrf_token": token, "username": "pki-admin", "password": password},
+            follow_redirects=False,
+        )
+        assert accepted.status_code == 303
+        setup_page = await client.get("/setup")
+        assert setup_page.status_code == 200
+        assert "Initial Setup" in setup_page.text
+        assert 'name="primary_host" required placeholder="pki.example.org"' in setup_page.text
+        assert 'name="backup_host" required placeholder="backup-pki.example.org"' in setup_page.text
+        assert 'name="primary_host" value=' not in setup_page.text
+        assert 'name="backup_host" value=' not in setup_page.text
+
+
+@pytest.mark.anyio
+async def test_maintenance_import_uses_raw_zip_and_csrf_header(tmp_path):
+    app, service, setup = _initialized_app(tmp_path)
+    try:
+        bundle = service.export_public_bundle()
+        async with _client(app) as client:
+            page = await client.get("/maintenance")
+            token = _csrf(page.text)
+            assert (await client.get("/maintenance/export/public")).status_code == 405
+            assert (await client.post("/maintenance/export/public")).status_code == 403
+            exported = await client.post("/maintenance/export/public", data={"csrf_token": token})
+            assert exported.status_code == 200
+            assert exported.headers["content-type"] == "application/zip"
+            rejected = await client.post("/maintenance/import/public", content=bundle)
+            assert rejected.status_code == 403
+            accepted = await client.post(
+                "/maintenance/import/public",
+                content=bundle,
+                headers={
+                    "content-type": "application/zip",
+                    "x-csrf-token": token,
+                    "x-corpsec-replace": "yes",
+                },
+            )
+            assert accepted.status_code == 200
+            assert "Publication bundle imported" in accepted.text
+    finally:
+        setup.wipe()
+
+
+@pytest.mark.anyio
+async def test_maintenance_import_rejects_streamed_oversized_body(monkeypatch):
+    monkeypatch.setattr(main_module, "MAX_BUNDLE_BYTES", 8)
+    chunks = [b"12345", b"67890"]
+
+    async def receive():
+        body = chunks.pop(0)
+        return {"type": "http.request", "body": body, "more_body": bool(chunks)}
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/maintenance/import/public",
+            "headers": [(b"content-type", b"application/zip")],
+        },
+        receive,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await main_module._raw_zip_bundle(request)
+    assert exc_info.value.status_code == 413
+
+
+@pytest.mark.anyio
+async def test_demo_has_all_required_states_and_no_keys(tmp_path):
     output = tmp_path / "test-demo"
     create_demo(output, fast=True)
     settings = Settings(
@@ -149,7 +249,7 @@ def test_demo_has_all_required_states_and_no_keys(tmp_path):
     statuses = {item["status"] for item in inventory if item["role"] == "signer"}
     assert {"valid", "expiring soon", "expired", "revoked"} <= statuses
     signer_id = next(item["id"] for item in inventory if item["role"] == "signer")
-    with TestClient(app) as client:
+    async with _client(app) as client:
         for path in (
             "/",
             "/certificates",
@@ -162,7 +262,7 @@ def test_demo_has_all_required_states_and_no_keys(tmp_path):
             "/test-pki",
             "/documentation",
         ):
-            response = client.get(path)
+            response = await client.get(path)
             assert response.status_code == 200, path
     for path in output.rglob("*"):
         if path.is_file():

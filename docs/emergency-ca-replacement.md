@@ -10,7 +10,7 @@ Use this procedure only for confirmed or suspected CA-key compromise, an unusabl
 
 1. Isolate the online administration server. Preserve a verified backup of `state.json`, `audit.jsonl`, the generated OpenSSL export, and the entire public tree.
 2. On a dedicated offline workstation, independently verify the Root certificate fingerprint against the organization’s out-of-band record.
-3. Generate a new encrypted Issuing CA key and CSR offline, using the exact profile in the Corporate Secretary PKI Manual. Never copy the Root key to the online service.
+3. Generate a new encrypted Issuing CA key and CSR offline using the established application certificate profile. Never copy the Root key to the online service.
 4. Sign the replacement Issuing CA certificate with the offline Root key. Independently inspect its Basic Constraints, path length, Key Usage, AIA, CRL Distribution Points, policy extension, algorithms, serial, validity, Subject Key Identifier, and Authority Key Identifier.
 5. If the old Issuing CA certificate must be revoked, add it to the Root CA’s offline revocation records, generate and cryptographically verify a new Root CRL, and increment the Root CRL number. The current application does not automate this emergency state transition.
 6. Create a fresh application state store for the replacement hierarchy or use a separately reviewed migration tool. Never edit a checksummed `state.json` by hand. Retain the old public certificates, CRLs, audit data, and signed-document validation records as a read-only historical PKI.

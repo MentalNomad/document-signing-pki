@@ -1,56 +1,411 @@
-# Corporate Secretary PKI Administration
+# Document Signing PKI
 
-Security-focused, self-hosted administration for the private X.509 document-signing hierarchy defined in the supplied Corporate Secretary PKI Manual.
+Security-focused, self-hosted administration for a private organizational X.509 document-signing PKI. It supports a small Root CA, an Issuing CA, signer certificates, CRLs, and public validation files for signed documents such as PDFs. The operator may be an information officer, PKI custodian, security specialist, IT administrator, corporate secretary, or another authorized maintainer.
 
-The application is under active development and is **not yet approved for production keys**. Its defining invariant is that CA and signer private keys are used in RAM only and are never written to application state, publication files, logs, temporary files, container layers, or server-side downloads.
+Project home: [github.com/MentalNomad/document-signing-pki](https://github.com/MentalNomad/document-signing-pki)
 
-An issuance record is committed before its one-time private-key response is rendered. If the process, browser, or network fails in that narrow interval, the certificate remains recorded but its private key is unrecoverable; issue a replacement and explicitly revoke the orphaned certificate.
+The core security invariant is simple: CA and signer private keys are accepted only for the operation being performed, used in process memory, and are not written to application state, publication files, logs, container layers, or server-side downloads. Newly generated private keys are displayed once and must be captured by the administrator immediately.
 
-The default service binds to localhost. The finished repository will provide:
+This project is still under active development. Do not use it for production keys until you have reviewed the threat model, tested backup/restore, rehearsed offline setup, and accepted the operational constraints.
 
-- offline-capable initial Root and Issuing CA setup;
-- certificate inventory and inspection;
-- signer issuance, renewal/reissue, and revocation;
-- CRL generation and dual-host publication artifacts;
-- one-time encrypted PKCS#8 and optional PKCS#12 output;
-- a disposable test PKI and secret non-persistence tests;
-- Docker Compose and Debian deployment guidance.
+## What It Does
 
-Design decisions and current security boundaries are documented in [THREAT_MODEL.md](THREAT_MODEL.md) and [docs/architecture.md](docs/architecture.md).
+- Initial Root CA and Document Signing Issuing CA setup.
+- Certificate inventory, inspection, and OpenSSL-style verification guidance.
+- Signer certificate issuance, renewal/reissue, and revocation.
+- Root and Issuing CA CRL generation.
+- Public publication folder generation for certs, CRLs, checksums, policy, and status.
+- One-time encrypted PKCS#8 private key output.
+- Optional encrypted PKCS#12/PFX output for signer credentials.
+- Public publication bundle export/import.
+- Full maintenance status bundle export/import for private administrative recovery.
+- Local reset workflow for disposable/test stores.
+- Audit log and checksummed JSON state.
 
-## Storage
+## What It Does Not Do
 
-There is no SQL database. A small, checksummed `state.json` snapshot is authoritative for public certificate encodings, serial and CRL counters, revocations, and metadata. Updates are serialized by an exclusive lock and replace the whole snapshot atomically. `audit.jsonl` is append-only, and OpenSSL-compatible `index.txt`, `serial`, and `crlnumber` files are generated recovery views.
+- It does not store CA private keys.
+- It does not store signer private keys.
+- It does not store passphrases.
+- It does not make the Root CA publicly trusted.
+- It does not replace recipient trust configuration. Recipients must trust the Root CA through their OS, PDF validator, enterprise policy, or a deliberate trust process.
 
-## Debian development
+## Requirements
+
+### Runtime
+
+- Python `>=3.12`.
+- Recommended container runtime: Docker Engine with Docker Compose v2.
+- Linux host recommended for production-style deployment.
+
+### Python Packages
+
+Declared in `pyproject.toml`:
+
+- `cryptography>=45,<47` for RSA keys, X.509 certificates, CRLs, signatures, fingerprints, serialization, and PKCS#12.
+- `argon2-cffi>=23.1,<26` for administrator password hashing.
+- `fastapi>=0.116,<1` for the web application.
+- `uvicorn[standard]>=0.35,<1` for the ASGI server.
+- `jinja2>=3.1,<4` for HTML templates.
+- `itsdangerous>=2.2,<3` for signed session support through Starlette.
+- `python-multipart>=0.0.20,<1` for HTML form parsing.
+
+Development extras:
+
+- `pytest`
+- `pytest-cov`
+- `httpx2`
+- `ruff`
+
+## Application Layout
+
+```text
+app/
+  cli.py                 command-line entry point
+  config.py              environment-driven settings and deployment guards
+  crypto.py              X.509, RSA, CRL, PKCS#12, and verification primitives
+  main.py                FastAPI routes and request handling
+  publication.py         public file publication builder
+  security.py            admin auth, CSRF, login throttling
+  service.py             PKI workflows and maintenance bundle logic
+  state.py               checksummed state store and audit log
+  templates/             HTML templates
+  static/                CSS/JS
+docs/                    design and deployment notes
+tests/                   unit and web tests
+Dockerfile
+docker-compose.yml
+.example.env
+```
+
+## State And Publication
+
+There is no SQL database.
+
+The private administrative state lives in:
+
+```text
+state/state.json
+state/audit.jsonl
+state/openssl-export/
+```
+
+The public publication files live in:
+
+```text
+pki-public/
+  ca/
+  certs/
+  crl/
+  policy/
+  status/
+  SHA256SUMS
+  fingerprints.txt
+  index.html
+```
+
+`state.json` is checksummed and scanned to reject private-key material before persistence. It contains public certificate encodings, counters, revocations, metadata, and continuity information. It should be backed up privately, but it is not a CA private key.
+
+`pki-public/` is intended to be copied unchanged to one or more public static hosts. It should never contain private keys, PFX files, or passphrases.
+
+## Web Hosts
+
+The project has two distinct web surfaces:
+
+1. Admin app
+   - FastAPI served by Uvicorn.
+   - Default bind: `127.0.0.1:8443`.
+   - Intended to run behind HTTPS for non-loopback access.
+   - Requires admin username, password hash, and session secret when exposed beyond loopback.
+
+2. Public PKI publication
+   - Static files from `pki-public/`.
+   - Can be hosted by nginx, Apache, Caddy, S3/static hosting, GitHub Pages-style static hosting, or any ordinary static file server.
+   - Certificate AIA and CRL Distribution Point URLs are generated from the primary and backup publication hostnames supplied during setup.
+
+PDF validators generally use the signed PDF, embedded signer certificate, trusted Root CA, Issuing CA cert, and CRL URLs. They do not use `status/certificates.json`; that file is for humans and automation.
+
+### Publication URL customization
+
+Before Initial Setup, enter the real PKI hostnames in the two required publication-host fields. They intentionally have no defaults; examples are `pki.example.org` and `backup-pki.example.org`. Review the generated public PKI HTML document at `pki-public/index.html` before deployment and confirm its “Published identically at” statement contains the intended hosts.
+
+The same setup values are embedded in certificate AIA, CRL Distribution Point, and policy URLs. Do not change only the generated HTML: `pki-public/index.html` is overwritten during publication rebuilds, and an HTML edit cannot alter URLs already embedded in certificates. To change publication hosts after certificates have been issued, follow an approved migration/reissuance procedure.
+
+## Configuration
+
+Copy the example environment file and edit it:
+
+```bash
+cp .example.env .env
+```
+
+Important variables:
+
+```text
+CORPSEC_BIND_HOST
+CORPSEC_PORT
+CORPSEC_STATE_HOST_PATH
+CORPSEC_PUBLIC_HOST_PATH
+CORPSEC_EXTERNAL_URL
+CORPSEC_TRUST_FORWARDED_PROTO
+CORPSEC_ADMIN_USERNAME
+CORPSEC_ADMIN_PASSWORD_HASH
+CORPSEC_SESSION_SECRET
+CORPSEC_MAINTENANCE_BUNDLE_SECRET
+CORPSEC_ENABLE_INITIAL_SETUP
+```
+
+Generate an admin password hash:
+
+```bash
+document-signing-pki hash-password
+```
+
+When placing the resulting Argon2 hash in a Docker Compose environment file,
+replace every `$` with `$$`. Compose otherwise interprets dollar-delimited
+segments as variable references before starting the container.
+
+Generate a session secret:
+
+```bash
+openssl rand -hex 32
+```
+
+Generate a separate maintenance-bundle authentication secret with the same command and set it as `CORPSEC_MAINTENANCE_BUNDLE_SECRET`. Preserve it in approved secret storage; a replacement maintenance host needs the same value to verify and import full maintenance bundles.
+
+For non-loopback access, configure all of:
+
+```text
+CORPSEC_EXTERNAL_URL=https://your-admin-host.example
+CORPSEC_ADMIN_USERNAME=...
+CORPSEC_ADMIN_PASSWORD_HASH=...
+CORPSEC_SESSION_SECRET=...
+```
+
+## Docker
+
+Create persistent directories owned by the container UID/GID:
+
+```bash
+mkdir -p state pki-public
+sudo chown -R 10001:10001 state pki-public
+```
+
+Start the app:
+
+```bash
+docker compose up --build -d
+```
+
+View logs:
+
+```bash
+docker compose logs -f
+```
+
+Stop:
+
+```bash
+docker compose down
+```
+
+The default Compose file uses:
+
+- host networking;
+- non-root UID/GID `10001:10001`;
+- read-only container root filesystem;
+- dropped Linux capabilities;
+- `no-new-privileges`;
+- disabled core dumps;
+- tmpfs for `/tmp`;
+- explicit persistent mounts for state and public output.
+
+## Local Python Development
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[dev]'
 pytest
-corpsec-pki demo --output ./test-output --fast
-corpsec-pki serve
+document-signing-pki serve
 ```
 
-The default URL is `http://127.0.0.1:8443/`. Use initial setup only during an offline, loopback-only maintenance session.
-
-Other commands:
+Default development URL:
 
 ```text
-corpsec-pki hash-password
-corpsec-pki verify-store
-corpsec-pki rebuild-publication
-corpsec-pki refresh-root-crl --offline
+http://127.0.0.1:8443/
+```
+
+Useful commands:
+
+```bash
+document-signing-pki hash-password
+document-signing-pki verify-store
+document-signing-pki rebuild-publication
+document-signing-pki demo --output ./test-output --fast
+document-signing-pki refresh-root-crl --offline
 scripts/release-test.sh
 ```
 
-## Containers
+`document-signing-pki` is the canonical command. The historical `corpsec-pki` command and `CORPSEC_` environment-variable prefix remain available for configuration compatibility.
 
-Copy `.example.env` to `.env`, create `state/` and `pki-public/` owned by UID/GID 10001, and run `docker compose up --build`. The Debian-targeted Compose configuration uses host networking while retaining loopback-only binding, a non-root user, read-only root filesystem, no Linux capabilities, no-new-privileges, disabled core dumps, and explicit persistent mounts.
+## Operating Model
 
-See [deployment](docs/deployment.md), [LibreOffice signing](docs/libreoffice-signing.md), [disaster recovery](docs/disaster-recovery.md), and [emergency CA replacement](docs/emergency-ca-replacement.md) before production use.
+### Initial Setup
 
-## Development status
+Initial setup creates:
 
-Do not supply real private keys until the full test suite, OpenSSL interoperability checks, Docker secret scans, deployment review, offline setup rehearsal, backup restoration, and recipient-acceptance review have completed successfully.
+- Root CA certificate and encrypted private key.
+- Document Signing Issuing CA certificate and encrypted private key.
+- Initial Root CA CRL.
+- Initial Issuing CA CRL.
+- Public publication files.
+- Administrative state.
+
+The CA private keys are displayed once. If you close the page or lose the browser response before saving them, the private keys are unrecoverable from the app.
+
+Recommended production practice:
+
+- Use a fresh, isolated signing/maintenance VM.
+- Keep the Root CA offline except for Root CRL maintenance.
+- Capture CA private keys directly into a secure password manager or equivalent secret store.
+- Export and securely store a full maintenance status bundle after every maintenance session.
+- Reboot or destroy the maintenance VM after secret-bearing operations if that is part of your operational policy.
+
+### Issuance And Renewal
+
+Signer issuance requires the Issuing CA private key and passphrase for that operation. The app validates that the key matches the Issuing CA certificate, signs the new signer certificate, commits the record, rebuilds public files, and displays the signer private key once.
+
+Renewal/reissue can either generate a new signer key or reuse an existing signer private key supplied by the administrator.
+
+### Revocation
+
+Revocation requires the Issuing CA private key and passphrase. The app records the revocation, generates a new Issuing CA CRL, and rebuilds public files.
+
+Root CRL refresh is intentionally a CLI-only offline workflow:
+
+```bash
+document-signing-pki refresh-root-crl --offline
+```
+
+## Maintenance Bundles
+
+The `Maintenance` page supports four bundle workflows.
+
+### Public Publication Bundle
+
+This ZIP contains public-only files from `pki-public/`:
+
+- CA certs
+- signer certs
+- CRLs
+- `SHA256SUMS`
+- `fingerprints.txt`
+- public status JSON
+- policy and index pages
+
+Use this to move or mirror public files to a public host. The import path verifies ZIP safety, required files, checksums, and private-key markers.
+
+### Full Maintenance Status Bundle
+
+This private ZIP contains administrative continuity files:
+
+- `state.json`
+- `audit.jsonl` when present
+- `manifest.json`
+
+It is intended for private backup, administrator transfer, or recovery to a replacement signing VM. It is scanned for private-key markers before export and import, but it still contains sensitive operational metadata and should be stored securely.
+
+The bundle is authenticated with `CORPSEC_MAINTENANCE_BUNDLE_SECRET`. Keep this secret outside the bundle and make it available through the approved secret-management process on every recovery or replacement maintenance host.
+
+Export a full maintenance status bundle after every completed maintenance session.
+
+## Reset
+
+The `Maintenance` page includes a destructive local reset. It deletes the contents of the configured state and public directories while preserving the top-level bind-mounted directories.
+
+The reset requires typing:
+
+```text
+DELETE LOCAL PKI STATE
+```
+
+Do not reset a production store unless you have verified backups of:
+
+- Root CA private key and passphrase;
+- Issuing CA private key and passphrase;
+- latest full maintenance status bundle;
+- public publication bundle or deployed public files.
+
+## Public Validation Files
+
+Important public files:
+
+```text
+ca/root-ca.cer
+ca/root-ca.pem
+ca/document-signing-ca.cer
+ca/document-signing-ca.pem
+ca/chain.pem
+crl/root-ca.crl
+crl/document-signing-ca.crl
+certs/*.cer
+certs/*.pem
+SHA256SUMS
+fingerprints.txt
+status/certificates.json
+```
+
+For PDF validation, the signer certificate is normally embedded in the PDF. Validators need a trusted Root CA, the Issuing CA certificate, and current CRLs either embedded in the PDF/LTV data or fetched from the CRL Distribution Point URLs.
+
+## Security Notes
+
+- The app refuses to persist obvious private-key PEM markers.
+- Public publication refuses `.key`, `.p12`, `.pfx`, and private-key PEM content.
+- Admin POST routes use CSRF tokens.
+- Non-loopback binding requires configured authentication and HTTPS external URL.
+- Session cookies are marked secure when `CORPSEC_EXTERNAL_URL` is configured.
+- Initial setup is restricted to loopback unless explicitly running in test mode.
+- Operation logs shown in the UI are sanitized and do not include private keys or passphrases.
+
+## Testing
+
+Run the test suite:
+
+```bash
+pytest
+```
+
+Focused tests:
+
+```bash
+pytest tests/test_core.py
+pytest tests/test_bundles.py
+pytest tests/test_web.py
+```
+
+Run linting:
+
+```bash
+ruff check .
+```
+
+## Production Checklist
+
+Before production use:
+
+- Review `THREAT_MODEL.md`.
+- Review `SECURITY.md`.
+- Review `docs/deployment.md`.
+- Rehearse initial setup offline.
+- Rehearse signer issuance and revocation.
+- Rehearse public publication hosting.
+- Rehearse full maintenance export/import on a separate VM.
+- Rehearse backup restoration.
+- Verify recipient PDF validation behavior.
+- Decide how recipients will trust the Root CA.
+- Disable initial setup after the production PKI is created, unless your operating procedure requires it.
+
+## License
+
+Copyright © 2026 Edward Iskra. Released under the permissive [MIT License](LICENSE), allowing use, copying, modification, distribution, sublicensing, and sale subject to preservation of the copyright and license notice.

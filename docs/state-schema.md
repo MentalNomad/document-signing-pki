@@ -65,7 +65,6 @@ An audit append cannot be made atomically with the snapshot replacement. The sna
 
 ## Backup and recovery
 
-Back up `state.json`, `audit.jsonl`, and the public directory together after every operation. These are ordinary text/public files and can be copied without database tooling. The snapshot checksum detects accidental corruption.
+Use Maintenance → Export Full Maintenance Status Bundle after every completed maintenance session. The bundle contains `state.json`, optional `audit.jsonl`, and an HMAC-authenticated manifest; store it privately. Verifying and importing this full bundle requires the separately stored `CORPSEC_MAINTENANCE_BUNDLE_SECRET`. Export a public publication bundle separately when moving public files.
 
-If the public directory is lost, rebuild it deterministically from `state.json`. If `state.json` is lost, public certificates and CRLs can reconstruct most inventory, but exact next-number and audit history cannot be guaranteed; production issuance stays disabled until an administrator reviews recovered counters. OpenSSL-compatible exports provide an additional recovery aid but are not accepted as live state without an explicit import/recovery workflow.
-
+If the public directory is lost, rebuild it deterministically from `state.json`. If `state.json` is lost, do not resume issuance from public files: the app has no public-files-to-state import workflow. OpenSSL-compatible exports are derived recovery aids, not live state.

@@ -1,3 +1,2 @@
 {% extends "base.html" %}
-{% block content %}<h1>{{ heading }}</h1><p>{{ message }}</p>{% for warning in warnings %}<div class="alert warning">{{ warning }}</div>{% endfor %}<p><a class="button" href="/certificates">Return to certificates</a></p>{% endblock %}
-
+{% block content %}<h1>{{ heading }}</h1><p>{{ message }}</p>{% for warning in warnings %}<div class="alert warning">{{ warning }}</div>{% endfor %}<p><a class="button" href="{{ return_href or '/certificates' }}">{{ return_label or 'Return to certificates' }}</a></p>{% endblock %}

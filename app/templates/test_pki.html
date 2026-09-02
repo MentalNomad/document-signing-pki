@@ -3,6 +3,5 @@
 <h1>Disposable test PKI</h1>
 {% if test_mode %}<div class="alert warning">This instance is isolated in TEST MODE. The test CLI can populate its visibly separate state and public roots with dummy credentials.</div>{% else %}<div class="alert danger">This is not a test-mode instance. Do not generate dummy data in production paths.</div>{% endif %}
 <p>Use the demonstration command documented in the README to create a disposable Root, Issuing CA, long-validity signer, expiring signer, expired signer, revoked signer, and CRL in separate paths. The command refuses paths that are not visibly test-specific.</p>
-<pre><code>corpsec-pki demo --output ./test-output</code></pre>
+<pre><code>document-signing-pki demo --output ./test-output</code></pre>
 {% endblock %}
-

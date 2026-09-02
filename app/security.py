@@ -79,3 +79,9 @@ def require_loopback_request(request: Request) -> None:
     host = request.client.host if request.client else ""
     if host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
         raise HTTPException(status_code=403, detail="this operation is restricted to loopback")
+
+
+def require_loopback_or_test_mode(request: Request, settings: Settings) -> None:
+    if settings.test_mode:
+        return
+    require_loopback_request(request)

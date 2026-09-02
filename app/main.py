@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -17,11 +17,11 @@ from app.security import (
     authenticated,
     csrf_token,
     require_admin,
-    require_loopback_request,
+    require_loopback_or_test_mode,
     verify_admin_password,
     verify_csrf,
 )
-from app.service import IssueRequest, OperationError, PKIService, SetupRequest
+from app.service import MAX_BUNDLE_BYTES, IssueRequest, OperationError, PKIService, SetupRequest
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -30,7 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     service = PKIService(settings)
     application = FastAPI(
-        title="Corporate Secretary PKI Administration",
+        title="Document Signing PKI Administration",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -52,8 +52,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.middleware("http")
     async def security_headers(request: Request, call_next):
         content_length = request.headers.get("content-length")
+        body_limit = (
+            MAX_BUNDLE_BYTES if request.url.path.startswith("/maintenance/import") else 524288
+        )
         try:
-            oversized = content_length is not None and int(content_length) > 524288
+            oversized = content_length is not None and int(content_length) > body_limit
         except ValueError:
             oversized = True
         if oversized:
@@ -92,6 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=400,
             title="Operation could not be completed",
             message=str(exc),
+            operation_log=exc.operation_log,
         )
 
     @application.exception_handler(HTTPException)
@@ -380,7 +384,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/setup", response_class=HTMLResponse)
     async def setup_page(request: Request):
         require_admin(request, settings)
-        require_loopback_request(request)
+        require_loopback_or_test_mode(request, settings)
         if service.initialized:
             raise OperationError("the PKI store is already initialized")
         return _render(
@@ -394,7 +398,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.post("/setup", response_class=HTMLResponse)
     async def setup(request: Request):
         require_admin(request, settings)
-        require_loopback_request(request)
+        require_loopback_or_test_mode(request, settings)
         form = await request.form()
         verify_csrf(request, form)
         root_passphrase = _secret_bytes(form, "root_passphrase")
@@ -451,6 +455,91 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         verify_csrf(request, form)
         service.rebuild_publication()
         return RedirectResponse("/publication", status_code=303)
+
+    @application.get("/maintenance", response_class=HTMLResponse)
+    async def maintenance_page(request: Request):
+        require_admin(request, settings)
+        return _render(
+            request,
+            settings,
+            service,
+            "maintenance.html",
+            title="Maintenance import and export",
+            maintenance=service.maintenance_status(),
+        )
+
+    @application.post("/maintenance/export/public")
+    async def export_public_bundle(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        bundle = service.export_public_bundle()
+        return _zip_response(bundle, "document-signing-pki-public-publication.zip")
+
+    @application.post("/maintenance/export/full")
+    async def export_maintenance_bundle(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        bundle = service.export_maintenance_bundle()
+        return _zip_response(bundle, "document-signing-pki-full-maintenance-status.zip")
+
+    @application.post("/maintenance/import/public", response_class=HTMLResponse)
+    async def import_public_bundle(request: Request):
+        require_admin(request, settings)
+        verify_csrf_header(request)
+        result = service.import_public_bundle(
+            await _raw_zip_bundle(request),
+            replace_existing=request.headers.get("x-corpsec-replace") == "yes",
+        )
+        return _render(
+            request,
+            settings,
+            service,
+            "operation_result.html",
+            title=result.heading,
+            heading=result.heading,
+            message=result.message,
+            warnings=result.warnings,
+        )
+
+    @application.post("/maintenance/import/full", response_class=HTMLResponse)
+    async def import_maintenance_bundle(request: Request):
+        require_admin(request, settings)
+        verify_csrf_header(request)
+        result = service.import_maintenance_bundle(
+            await _raw_zip_bundle(request),
+            replace_existing=request.headers.get("x-corpsec-replace") == "yes",
+        )
+        return _render(
+            request,
+            settings,
+            service,
+            "operation_result.html",
+            title=result.heading,
+            heading=result.heading,
+            message=result.message,
+            warnings=result.warnings,
+        )
+
+    @application.post("/maintenance/reset", response_class=HTMLResponse)
+    async def reset_local_store(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        result = service.reset_local_store(confirmation=_field(form, "confirmation", 64))
+        return _render(
+            request,
+            settings,
+            service,
+            "operation_result.html",
+            title=result.heading,
+            heading=result.heading,
+            message=result.message,
+            warnings=result.warnings,
+            return_href="/maintenance",
+            return_label="Return to maintenance",
+        )
 
     @application.get("/test-pki", response_class=HTMLResponse)
     async def test_pki_page(request: Request):
@@ -537,9 +626,47 @@ def _one_time_response(
             certificate_fingerprint=result.certificate_fingerprint,
             certificate_serial=result.certificate_serial,
             warnings=result.warnings,
+            operation_log=result.operation_log,
         )
     finally:
         result.wipe()
+
+
+def _zip_response(bundle: bytes, filename: str) -> Response:
+    return Response(
+        bundle,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(len(bundle)),
+        },
+    )
+
+
+def verify_csrf_header(request: Request) -> None:
+    expected = request.session.get("csrf_token") or ""
+    supplied = request.headers.get("x-csrf-token", "")
+    if not expected or not secrets.compare_digest(expected, supplied):
+        raise HTTPException(status_code=403, detail="CSRF validation failed")
+
+
+async def _raw_zip_bundle(request: Request) -> bytes:
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        != "application/zip"
+    ):
+        raise OperationError("upload a ZIP bundle")
+    data = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_BUNDLE_BYTES:
+                raise HTTPException(status_code=413, detail="Request body is too large")
+            data.extend(chunk)
+        if not data:
+            raise OperationError("uploaded bundle is empty")
+        return bytes(data)
+    finally:
+        wipe(data)
 
 
 def _issue_request(form: Any, *, supersedes_id: int | None = None) -> IssueRequest:

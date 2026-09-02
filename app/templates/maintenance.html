@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Maintenance import and export</h1>
+<dl class="summary">
+  <dt>State</dt><dd>{% if maintenance.initialized %}<span class="good">Initialized</span>{% else %}<span class="bad">Empty</span>{% endif %}</dd>
+  <dt>State path</dt><dd><code>{{ maintenance.state_dir }}</code></dd>
+  <dt>Public path</dt><dd><code>{{ maintenance.public_dir }}</code></dd>
+</dl>
+
+<section class="maintenance-grid">
+  <article>
+    <h2>Export Public Publication Bundle</h2>
+    <p>Downloads only public files: certificates, CRLs, status JSON, checksums, policy, and index pages.</p>
+    <form method="post" action="/maintenance/export/public">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Download public bundle</button>
+    </form>
+  </article>
+
+  <article>
+    <h2>Import Publication Bundle</h2>
+    <p>Replaces the local public publication folder from a verified public ZIP bundle. This does not restore administrative state.</p>
+    <form class="bundle-import" data-endpoint="/maintenance/import/public">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Public publication ZIP <input type="file" name="bundle" accept=".zip,application/zip" required></label>
+      <label class="check"><input type="checkbox" name="replace_existing" value="yes" required> Replace the current local public publication folder.</label>
+      <button type="submit">Import public bundle</button>
+    </form>
+  </article>
+
+  <article>
+    <h2>Export Full Maintenance Status Bundle</h2>
+    <p>Downloads administrative continuity files: <code>state.json</code>, optional <code>audit.jsonl</code>, and a manifest. Private keys are scanned for and refused.</p>
+    <form method="post" action="/maintenance/export/full">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Download maintenance bundle</button>
+    </form>
+  </article>
+
+  <article>
+    <h2>Import Full Maintenance Status Bundle</h2>
+    <p>Restores administrative state from a private ZIP bundle and rebuilds the public publication folder. This bundle should be stored privately.</p>
+    <form class="bundle-import" data-endpoint="/maintenance/import/full">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Full maintenance ZIP <input type="file" name="bundle" accept=".zip,application/zip" required></label>
+      <label class="check"><input type="checkbox" name="replace_existing" value="yes" required> Replace the current local administrative state and rebuilt publication folder.</label>
+      <button type="submit">Import maintenance bundle</button>
+    </form>
+  </article>
+
+  <article>
+    <h2>Reset Local State</h2>
+    <div class="alert danger">
+      <strong>Danger: destructive local reset.</strong>
+      This deletes the local <code>state.json</code>, audit log, OpenSSL snapshot, and public publication files from this server. Without a full maintenance status bundle, you lose exact administrative continuity for this PKI.
+    </div>
+    <p>This does not delete anything already saved outside this server, such as private keys in your password manager or downloaded maintenance bundles.</p>
+    <form method="post" action="/maintenance/reset">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Type <code>DELETE LOCAL PKI STATE</code> to confirm <input name="confirmation" required autocomplete="off"></label>
+      <button class="danger-button" type="submit">Reset local state</button>
+    </form>
+  </article>
+</section>
+{% endblock %}

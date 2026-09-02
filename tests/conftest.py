@@ -8,6 +8,7 @@ from app.service import PKIService, SetupRequest
 
 ROOT_PASSPHRASE = "Root-Test-Passphrase-2026!"
 ISSUING_PASSPHRASE = "Issuing-Test-Passphrase-2026!"
+MAINTENANCE_BUNDLE_SECRET = "Maintenance-Bundle-Test-Secret-2026!"
 
 
 @pytest.fixture
@@ -16,6 +17,7 @@ def initialized_service(tmp_path):
         state_dir=tmp_path / "test-state",
         public_dir=tmp_path / "test-public",
         test_mode=True,
+        maintenance_bundle_secret=MAINTENANCE_BUNDLE_SECRET,
     )
     service = PKIService(settings)
     identity = PKIIdentity(

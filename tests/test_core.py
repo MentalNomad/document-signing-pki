@@ -64,6 +64,11 @@ def test_initial_profiles_and_publication(initialized_service):
 
     assert service.settings.public_dir.joinpath("ca/root-ca.cer").is_file()
     assert service.settings.public_dir.joinpath("crl/document-signing-ca.crl").is_file()
+    public_index = service.settings.public_dir.joinpath("index.html").read_text()
+    assert (
+        "Published identically at <code>pki.example.test</code> and "
+        "<code>pki-backup.example.test</code>." in public_index
+    )
     assert service.publication_status()["current"] is True
     assert (
         service.settings.state_dir.joinpath("openssl-export/serial").read_text().strip() == "2000"

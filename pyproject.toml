@@ -3,12 +3,16 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "corpsec-pki"
+name = "document-signing-pki"
 version = "0.1.0"
-description = "In-memory-key administration for a private corporate document-signing PKI"
+description = "Security-focused administration for a private organizational document-signing PKI"
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "Proprietary" }
+authors = [
+  { name = "Edward Iskra", email = "34785888+MentalNomad@users.noreply.github.com" },
+]
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
   "argon2-cffi>=23.1,<26",
   "cryptography>=45,<47",
@@ -21,14 +25,19 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.28,<1",
+  "httpx2>=2,<3",
   "pytest>=8.4,<10",
   "pytest-cov>=6.2,<8",
   "ruff>=0.12,<1",
 ]
 
 [project.scripts]
+document-signing-pki = "app.cli:main"
 corpsec-pki = "app.cli:main"
+
+[project.urls]
+Repository = "https://github.com/MentalNomad/document-signing-pki"
+Issues = "https://github.com/MentalNomad/document-signing-pki/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
@@ -36,9 +45,6 @@ packages = ["app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
-filterwarnings = [
-  "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
-]
 
 [tool.ruff]
 target-version = "py312"

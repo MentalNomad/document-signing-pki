@@ -1,3 +1,2 @@
 {% extends "base.html" %}
-{% block content %}<section class="narrow"><h1>{{ title }}</h1><div class="alert danger">{{ message }}</div><p>No private-key or passphrase value was recorded in this error.</p><p><a href="/">Return to dashboard</a></p></section>{% endblock %}
-
+{% block content %}<section class="narrow"><h1>{{ title }}</h1><div class="alert danger">{{ message }}</div><p>No private-key or passphrase value was recorded in this error.</p>{% if operation_log %}<section class="operation-log"><h2>Operation Log</h2>{% for entry in operation_log %}<article><h3>Command</h3><pre><code>{{ entry.command }}</code></pre><h3>System Output</h3><pre><code>{{ entry.output }}</code></pre></article>{% endfor %}</section>{% endif %}<p><a href="/">Return to dashboard</a></p></section>{% endblock %}

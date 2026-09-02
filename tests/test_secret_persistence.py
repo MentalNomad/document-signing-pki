@@ -61,7 +61,7 @@ def test_unique_canary_never_reaches_project_state_public_or_logs(tmp_path, capl
         if issued.pkcs12_bytes:
             private_outputs.append(bytes(issued.pkcs12_bytes))
         roots = [Path.cwd(), settings.state_dir, settings.public_dir, tmp_path]
-        excluded = {".git", ".venv", "__pycache__", ".pytest_cache"}
+        excluded = {".git", ".venv", "__pycache__", ".pytest_cache", "test-runtime"}
         visited: set[Path] = set()
         for root in roots:
             for path in root.rglob("*"):
