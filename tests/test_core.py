@@ -13,7 +13,7 @@ from app.config import Settings
 from app.crypto import SignerIdentity, certificate_from_record
 from app.publication import PublicationError
 from app.service import IssueRequest, OperationError, PKIService
-from app.state import StateError
+from app.state import StateError, checksum
 from tests.conftest import ISSUING_PASSPHRASE, ROOT_PASSPHRASE
 
 
@@ -238,6 +238,60 @@ def test_checksum_tampering_is_detected(initialized_service):
         service.store.load()
 
 
+def test_recomputed_checksum_does_not_hide_certificate_metadata_tampering(initialized_service):
+    service, _ = initialized_service
+    path = service.settings.state_dir / "state.json"
+    state = json.loads(path.read_text())
+    state["certificates"][0]["common_name"] = "False Root Name"
+    state["checksum_sha256"] = checksum(state)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(StateError, match="metadata|checkpoint"):
+        service.store.load()
+
+
+def test_recomputed_checksum_rejects_malformed_state_shape(initialized_service):
+    service, _ = initialized_service
+    path = service.settings.state_dir / "state.json"
+    state = json.loads(path.read_text())
+    state["certificates"] = ["not-a-certificate"]
+    state["checksum_sha256"] = checksum(state)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(StateError, match="certificate objects"):
+        service.store.load()
+
+
+def test_recomputed_checksum_does_not_hide_test_profile_tampering(initialized_service):
+    service, setup_secrets = initialized_service
+    path = service.settings.state_dir / "state.json"
+    state = json.loads(path.read_text())
+    state["store_config"]["test_mode"] = False
+    state["checksum_sha256"] = checksum(state)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(StateError, match="test-mode|checkpoint"):
+        service.store.load()
+
+
+def test_recomputed_checksum_does_not_hide_revocation_tampering(initialized_service):
+    service, setup_secrets = initialized_service
+    issued = issue_secretary(service, setup_secrets, pfx=False)
+    try:
+        service.revoke_signers(
+            [issued.certificate_id],
+            "cessationOfOperation",
+            issuing_key_pem=bytearray(setup_secrets.private_keys["issuing-ca-private-key.pem"]),
+            issuing_key_passphrase=bytearray(ISSUING_PASSPHRASE.encode()),
+        )
+        path = service.settings.state_dir / "state.json"
+        state = json.loads(path.read_text())
+        state["revocations"] = []
+        state["checksum_sha256"] = checksum(state)
+        path.write_text(json.dumps(state), encoding="utf-8")
+        with pytest.raises(StateError, match="CRL and revocation|checkpoint"):
+            service.store.load()
+    finally:
+        issued.wipe()
+
+
 def test_renewal_uses_new_key_and_does_not_revoke_old(initialized_service):
     service, setup_secrets = initialized_service
     original = issue_secretary(service, setup_secrets, pfx=False)
@@ -272,7 +326,72 @@ def test_renewal_uses_new_key_and_does_not_revoke_old(initialized_service):
         replacement.wipe()
 
 
-def test_malformed_stored_certificate_is_flagged(initialized_service):
+def test_compromised_signer_key_cannot_be_reused(initialized_service):
+    service, setup_secrets = initialized_service
+    original = issue_secretary(service, setup_secrets, pfx=False)
+    try:
+        service.revoke_signers(
+            [original.certificate_id],
+            "keyCompromise",
+            issuing_key_pem=bytearray(setup_secrets.private_keys["issuing-ca-private-key.pem"]),
+            issuing_key_passphrase=bytearray(ISSUING_PASSPHRASE.encode()),
+        )
+        with pytest.raises(OperationError, match="compromised"):
+            service.issue_signer(
+                IssueRequest(
+                    signer=SignerIdentity(
+                        common_name="Edward Example",
+                        email="secretary@example.test",
+                        organizational_unit="Corporate Secretary",
+                        signer_role="Secretary",
+                    ),
+                    validity_days=30,
+                    issuing_key_pem=bytearray(
+                        setup_secrets.private_keys["issuing-ca-private-key.pem"]
+                    ),
+                    issuing_key_passphrase=bytearray(ISSUING_PASSPHRASE.encode()),
+                    output_key_passphrase=bytearray(b"Replacement-Test-Passphrase!"),
+                    supersedes_id=original.certificate_id,
+                    existing_signer_key_pem=bytearray(
+                        original.private_keys["signer-private-key.pem"]
+                    ),
+                    existing_signer_key_passphrase=bytearray(b"Signer-Test-Passphrase-2026!"),
+                )
+            )
+    finally:
+        original.wipe()
+
+
+def test_audit_status_reports_missing_revision_events(initialized_service):
+    service, setup_secrets = initialized_service
+    issued = issue_secretary(service, setup_secrets, pfx=False)
+    try:
+        audit_path = service.settings.state_dir / "audit.jsonl"
+        audit_path.write_bytes(
+            b"\n".join(
+                line for line in audit_path.read_bytes().splitlines() if b'"revision":2' not in line
+            )
+            + b"\n"
+        )
+        status = service.audit_status()
+        assert status["healthy"] is False
+        assert 2 in status["missing_revisions"]
+    finally:
+        issued.wipe()
+
+
+def test_audit_status_reports_non_object_json_events(initialized_service):
+    service, _ = initialized_service
+    audit_path = service.settings.state_dir / "audit.jsonl"
+    audit_path.write_bytes(audit_path.read_bytes() + b"[]\n")
+
+    status = service.audit_status()
+    assert status["healthy"] is False
+    assert status["malformed_lines"] == 1
+    assert service.audit_events(1)[0]["operation"] == "malformed_audit_line"
+
+
+def test_malformed_stored_certificate_blocks_state_use(initialized_service):
     service, setup_secrets = initialized_service
     issued = issue_secretary(service, setup_secrets, pfx=False)
     try:
@@ -283,11 +402,8 @@ def test_malformed_stored_certificate_is_flagged(initialized_service):
             )
             record["certificate_der_b64"] = "bm90LWEtY2VydGlmaWNhdGU="
             state["revision"] += 1
-            service.store.save(state)
-        malformed = service.inventory(status="malformed/unknown")
-        assert [item["id"] for item in malformed] == [issued.certificate_id]
-        with pytest.raises(OperationError, match="malformed"):
-            service.inspect_certificate(issued.certificate_id)
+            with pytest.raises(StateError, match="malformed"):
+                service.store.save(state)
     finally:
         issued.wipe()
 
@@ -315,4 +431,43 @@ def test_partial_authentication_configuration_is_rejected(tmp_path):
             state_dir=tmp_path / "state",
             public_dir=tmp_path / "public",
             admin_username="incomplete",
+        ).validate()
+
+
+def test_non_loopback_requires_trusted_hosts(tmp_path):
+    with pytest.raises(ValueError, match="trusted host"):
+        Settings(
+            state_dir=tmp_path / "auth-state",
+            public_dir=tmp_path / "auth-public",
+            bind_host="0.0.0.0",
+            external_url="https://pki-admin.example.test",
+            admin_username="admin",
+            admin_password_hash="hash",
+            session_secret="session-secret",
+        ).validate()
+
+
+def test_production_reset_is_disabled_by_default(tmp_path):
+    service = PKIService(
+        Settings(
+            state_dir=tmp_path / "production-state",
+            public_dir=tmp_path / "production-public",
+            environment="production",
+            admin_username="admin",
+            admin_password_hash="configured-hash",
+            session_secret="configured-session-secret",
+        )
+    )
+    with pytest.raises(OperationError, match="reset is disabled"):
+        service.reset_local_store(confirmation="DELETE LOCAL PKI STATE")
+
+
+def test_production_ceremony_cannot_run_behind_external_url(tmp_path):
+    with pytest.raises(ValueError, match="external admin URL"):
+        Settings(
+            state_dir=tmp_path / "production-state",
+            public_dir=tmp_path / "production-public",
+            environment="production",
+            external_url="https://pki-admin.example.test",
+            enable_initial_setup=True,
         ).validate()

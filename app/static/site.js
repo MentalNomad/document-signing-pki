@@ -44,12 +44,44 @@ document.addEventListener("DOMContentLoaded", () => {
       const submit = form.querySelector('button[type="submit"]');
       if (submit) submit.disabled = true;
       try {
+        if (form.dataset.previewEndpoint && !form.dataset.previewDigest) {
+          const previewResponse = await fetch(form.dataset.previewEndpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/zip",
+              "X-CSRF-Token": token,
+              "X-Corpsec-Replace": "yes",
+            },
+            body: await file.arrayBuffer(),
+            credentials: "same-origin",
+          });
+          const preview = await previewResponse.json();
+          const output = form.querySelector(".import-preview");
+          if (output) {
+            output.hidden = false;
+            output.textContent = [
+              `PKI: ${preview.pki_id || "unavailable"}`,
+              `Incoming revision: ${preview.revision ?? "unavailable"}`,
+              `Certificates: ${preview.certificate_count ?? "unavailable"}`,
+              `CRLs: ${preview.crl_count ?? "unavailable"}`,
+              `Recorded revocations: ${preview.revocation_count ?? "unavailable"}`,
+              `Result: ${preview.message || "Preview unavailable"}`,
+            ].join("\n");
+          }
+          if (!previewResponse.ok || !preview.allowed) return;
+          form.dataset.previewDigest = preview.bundle_sha256;
+          if (submit) submit.textContent = "Confirm maintenance import";
+          return;
+        }
         const response = await fetch(form.dataset.endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/zip",
             "X-CSRF-Token": token,
             "X-Corpsec-Replace": "yes",
+            ...(form.dataset.previewDigest
+              ? {"X-Corpsec-Preview-SHA256": form.dataset.previewDigest}
+              : {}),
           },
           body: await file.arrayBuffer(),
           credentials: "same-origin",
@@ -80,5 +112,9 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 window.addEventListener("pagehide", () => {
-  for (const element of document.querySelectorAll(".secret-output")) element.value = "";
+  for (const element of document.querySelectorAll(".secret-output")) {
+    element.value = "";
+    element.defaultValue = "";
+    element.textContent = "";
+  }
 });

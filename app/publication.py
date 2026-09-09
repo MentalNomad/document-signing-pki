@@ -177,6 +177,10 @@ def derived_status(certificate: dict[str, Any], *, expiring_days: int = 60) -> s
     return "valid"
 
 
+def expected_status_json(state: dict[str, Any]) -> bytes:
+    return _status_json(_certificates_with_status(state)).encode("utf-8")
+
+
 def _certificates_with_status(state: dict[str, Any]) -> list[dict[str, Any]]:
     revocations = {item["certificate_id"]: item for item in state["revocations"]}
     output = []

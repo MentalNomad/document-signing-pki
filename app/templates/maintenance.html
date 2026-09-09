@@ -35,20 +35,25 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit">Download maintenance bundle</button>
     </form>
+    <form method="post" action="/maintenance/export/checkpoint">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Download independent checkpoint</button>
+    </form>
   </article>
 
   <article>
     <h2>Import Full Maintenance Status Bundle</h2>
     <p>Restores administrative state from a private ZIP bundle and rebuilds the public publication folder. This bundle should be stored privately.</p>
-    <form class="bundle-import" data-endpoint="/maintenance/import/full">
+    <form class="bundle-import" data-endpoint="/maintenance/import/full" data-preview-endpoint="/maintenance/preview/full">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>Full maintenance ZIP <input type="file" name="bundle" accept=".zip,application/zip" required></label>
       <label class="check"><input type="checkbox" name="replace_existing" value="yes" required> Replace the current local administrative state and rebuilt publication folder.</label>
+      <pre class="import-preview" hidden></pre>
       <button type="submit">Import maintenance bundle</button>
     </form>
   </article>
 
-  <article>
+  {% if settings.enable_reset %}<article>
     <h2>Reset Local State</h2>
     <div class="alert danger">
       <strong>Danger: destructive local reset.</strong>
@@ -60,6 +65,6 @@
       <label>Type <code>DELETE LOCAL PKI STATE</code> to confirm <input name="confirmation" required autocomplete="off"></label>
       <button class="danger-button" type="submit">Reset local state</button>
     </form>
-  </article>
+  </article>{% endif %}
 </section>
 {% endblock %}

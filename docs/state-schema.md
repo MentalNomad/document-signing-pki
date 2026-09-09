@@ -33,6 +33,10 @@ The top-level document contains:
 - `revocations`: effective UTC date, standard reason, first publishing CRL number, and certificate ID;
 - `next_ids`: monotonically increasing internal identifiers;
 - `publication_revision`: last state revision successfully written to the public tree.
+- `continuity`: optional compatibility envelope containing the stable Root CA `pki_id` and a
+  strictly increasing list of `{revision, semantic_sha256}` checkpoints. New saves retain the
+  previous checkpoint and append the next authoritative state revision. `semantic_sha256` excludes
+  the snapshot checksum, publication revision, and continuity envelope itself.
 
 Certificate entries include role, signer role, subject fields, issuer fingerprint, serial, SHA-256 fingerprint, SKI/AKI, UTC validity, filename stem, optional superseded-certificate ID, creation time, and base64 DER. Unique fingerprint, filename, and `(issuer fingerprint, serial)` constraints are validated whenever the snapshot is loaded or saved.
 
@@ -41,7 +45,7 @@ Certificate entries include role, signer role, subject fields, issuer fingerprin
 Each mutation:
 
 1. acquires an exclusive lock on `.operation.lock`;
-2. loads, checksums, parses, and validates the complete snapshot;
+2. loads, checksums, parses, and cryptographically validates the complete snapshot;
 3. validates supplied key material and generates all new public cryptographic objects in memory;
 4. clones and mutates the state in memory, including counter allocation;
 5. validates uniqueness and referential invariants;
@@ -61,10 +65,22 @@ The inventory is intentionally small, so filtering and sorting occur in memory. 
 
 Each `audit.jsonl` line is a canonical JSON object containing only UTC timestamp, operation, actor/session identifier, certificate serial/fingerprint when applicable, result, state revision, and a small allow-listed details object. Arbitrary request data, private keys, passphrases, exception locals, and sensitive form values are prohibited.
 
-An audit append cannot be made atomically with the snapshot replacement. The snapshot therefore remains the operational authority. A startup audit check reports missing or out-of-order revision events without disabling recovery. This is preferable to making the audit log another mutable authority.
+An audit append cannot be made atomically with the snapshot replacement. The snapshot therefore
+remains the operational authority. The audit log is informational; the dashboard reports missing,
+malformed, or out-of-order revision events as warnings. This is preferable to making the audit log
+another mutable authority.
 
 ## Backup and recovery
 
 Use Maintenance → Export Full Maintenance Status Bundle after every completed maintenance session. The bundle contains `state.json`, optional `audit.jsonl`, and an HMAC-authenticated manifest; store it privately. Verifying and importing this full bundle requires the separately stored `CORPSEC_MAINTENANCE_BUNDLE_SECRET`. Export a public publication bundle separately when moving public files.
 
-If the public directory is lost, rebuild it deterministically from `state.json`. If `state.json` is lost, do not resume issuance from public files: the app has no public-files-to-state import workflow. OpenSSL-compatible exports are derived recovery aids, not live state.
+If the public directory is lost, rebuild it deterministically from `state.json`. Full-state imports reject stale or divergent revisions and recheck certificate, CRL, metadata, and revocation continuity. If `state.json` is lost, do not resume issuance from public files: the app has no public-files-to-state import workflow. OpenSSL-compatible exports are derived recovery aids, not live state.
+
+An initialized host accepts a higher-revision maintenance bundle only when its current checkpoint
+appears in the incoming continuity history. This rejects a valid HMAC-authenticated fork that was
+created from an earlier snapshot. An empty production recovery host must be configured with the
+independently retained `CORPSEC_RECOVERY_PKI_ID` and `CORPSEC_RECOVERY_CHECKPOINT` values before
+import. The web workflow previews the bundle's identity and counts before confirmation and binds
+the final import to the previewed bundle SHA-256 digest. The independent checkpoint also records
+the audit byte digest and event count. The dashboard reports missing, malformed, or out-of-order
+audit revisions as warnings; audit history does not override authoritative state.

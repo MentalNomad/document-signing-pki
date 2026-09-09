@@ -18,6 +18,7 @@ from typing import Any
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 from app.config import Settings
 from app.crypto import (
@@ -35,13 +36,24 @@ from app.crypto import (
     generate_initial_pki,
     issue_signer_certificate,
     load_rsa_private_key,
+    private_key_matches_certificate,
     require_matching_private_key,
     slugify_role,
     utc_now,
     wipe,
 )
-from app.publication import PublicationBuilder, derived_status
-from app.state import StateError, StateStore, checksum, new_state, validate_state
+from app.publication import PublicationBuilder, derived_status, expected_status_json
+from app.state import (
+    StateError,
+    StateStore,
+    checksum,
+    current_checkpoint,
+    new_state,
+    pki_id,
+    semantic_checkpoint,
+    validate_state,
+    validate_state_cryptography,
+)
 
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
 MAX_EXPANDED_BUNDLE_BYTES = 64 * 1024 * 1024
@@ -125,7 +137,7 @@ class PKIService:
     def __init__(self, settings: Settings):
         settings.validate()
         self.settings = settings
-        self.store = StateStore(settings.state_dir)
+        self.store = StateStore(settings.state_dir, expected_test_mode=settings.test_mode)
         self.publisher = PublicationBuilder(settings.public_dir, settings.state_dir)
 
     @property
@@ -138,9 +150,13 @@ class PKIService:
         *,
         root_key_size: int = 4096,
         issuing_key_size: int = 4096,
+        actor: str = "local-admin",
+        ceremony_time: datetime | None = None,
     ) -> OneTimeSecrets:
         if not self.settings.enable_initial_setup:
             raise OperationError("initial setup is disabled by configuration")
+        if ceremony_time is not None and not self.settings.test_mode:
+            raise OperationError("historical ceremony time is restricted to test mode")
         self._validate_identity(request.identity)
         generated = None
         operation_log: list[OperationLogEntry] = []
@@ -165,6 +181,7 @@ class PKIService:
                     issuing_passphrase=request.issuing_passphrase,
                     root_key_size=root_key_size,
                     issuing_key_size=issuing_key_size,
+                    now=ceremony_time,
                 )
                 _log(
                     operation_log,
@@ -237,6 +254,7 @@ class PKIService:
                 warnings = self._after_commit(
                     state,
                     operation="initial_setup",
+                    actor=actor,
                     details={"profile": "application-v1", "test_mode": self.settings.test_mode},
                 )
                 _log(
@@ -265,7 +283,7 @@ class PKIService:
             wipe(request.root_passphrase)
             wipe(request.issuing_passphrase)
 
-    def issue_signer(self, request: IssueRequest) -> OneTimeSecrets:
+    def issue_signer(self, request: IssueRequest, *, actor: str = "local-admin") -> OneTimeSecrets:
         self._validate_signer(request.signer)
         issued: IssuedSigner | None = None
         committed = False
@@ -303,10 +321,36 @@ class PKIService:
                         "cryptography.load_pem_private_key(existing_signer_key)",
                         "ok",
                     )
+                    if request.supersedes_id is None:
+                        raise OperationError(
+                            "signer key reuse is allowed only for an identified renewal source"
+                        )
                 if request.supersedes_id is not None:
                     prior = self._certificate_by_id(state, request.supersedes_id)
                     if prior["role"] != "signer":
                         raise OperationError("renewal source must be a signer certificate")
+                    prior_revocation = next(
+                        (
+                            item
+                            for item in state["revocations"]
+                            if item["certificate_id"] == request.supersedes_id
+                        ),
+                        None,
+                    )
+                    if (
+                        prior_revocation is not None
+                        and prior_revocation["reason"] == "keyCompromise"
+                        and existing_key is not None
+                    ):
+                        raise OperationError(
+                            "a signer key marked compromised cannot be reused for renewal"
+                        )
+                    if existing_key is not None and not private_key_matches_certificate(
+                        existing_key, certificate_from_record(prior)
+                    ):
+                        raise OperationError(
+                            "reused signer key does not match the renewal source certificate"
+                        )
 
                 ca_state = state["ca_state"]["issuing_ca"]
                 serial = int(ca_state["next_serial"])
@@ -361,6 +405,7 @@ class PKIService:
                 warnings = self._after_commit(
                     state,
                     operation=operation,
+                    actor=actor,
                     certificate_fingerprint=record["fingerprint_sha256"],
                     certificate_serial=record["serial_hex"],
                     details={
@@ -406,6 +451,7 @@ class PKIService:
         *,
         issuing_key_pem: bytearray,
         issuing_key_passphrase: bytearray | None,
+        actor: str = "local-admin",
     ) -> RevocationResult:
         if not certificate_ids:
             raise OperationError("select at least one signer certificate")
@@ -450,6 +496,7 @@ class PKIService:
                 warnings = self._after_commit(
                     state,
                     operation="certificates_revoked",
+                    actor=actor,
                     details={"count": len(ids), "reason": reason, "crl_number": crl_number},
                 )
                 for certificate in selected:
@@ -458,6 +505,7 @@ class PKIService:
                             operation="certificate_revoked",
                             result="success",
                             revision=state["revision"],
+                            actor=actor,
                             certificate_fingerprint=certificate["fingerprint_sha256"],
                             certificate_serial=certificate["serial_hex"],
                             details={"reason": reason, "crl_number": crl_number},
@@ -484,6 +532,7 @@ class PKIService:
         *,
         issuing_key_pem: bytearray,
         issuing_key_passphrase: bytearray | None,
+        actor: str = "local-admin",
     ) -> RevocationResult:
         try:
             with self.store.operation_lock():
@@ -508,6 +557,7 @@ class PKIService:
                 warnings = self._after_commit(
                     state,
                     operation="crl_generated",
+                    actor=actor,
                     details={"crl_number": number, "count": len(state["revocations"])},
                 )
                 der = crl.public_bytes(serialization.Encoding.DER)
@@ -525,6 +575,7 @@ class PKIService:
         *,
         root_key_pem: bytearray,
         root_key_passphrase: bytearray | None,
+        actor: str = "local-admin",
     ) -> RevocationResult:
         try:
             with self.store.operation_lock():
@@ -560,6 +611,7 @@ class PKIService:
                 warnings = self._after_commit(
                     state,
                     operation="root_crl_generated",
+                    actor=actor,
                     details={"crl_number": number, "count": 0},
                 )
                 der = crl.public_bytes(serialization.Encoding.DER)
@@ -660,20 +712,33 @@ class PKIService:
         }
         return details
 
-    def rebuild_publication(self) -> None:
+    def rebuild_publication(self, *, actor: str = "local-admin") -> None:
         with self.store.operation_lock():
             state = self.store.load()
-            self._rebuild_publication_locked(state)
+            self._rebuild_publication_locked(state, actor=actor)
 
     def audit_events(self, limit: int = 100) -> list[dict[str, Any]]:
         return self.store.read_audit(limit)
 
+    def audit_status(self) -> dict[str, Any]:
+        state = self.store.load()
+        return self.store.audit_health(state["revision"])
+
     def publication_status(self) -> dict[str, Any]:
         state = self.store.load()
+        files = _read_public_directory(self.settings.public_dir)
+        problem = "public publication is missing" if not files else None
+        try:
+            if files:
+                _assert_publication_matches_state(files, state)
+        except OperationError as exc:
+            problem = str(exc)
         return {
             "state_revision": state["revision"],
             "publication_revision": state["publication_revision"],
-            "current": state["revision"] == state["publication_revision"],
+            "current": state["revision"] == state["publication_revision"] and problem is None,
+            "content_sha256": _publication_checkpoint(files) if files else None,
+            "problem": problem,
             "public_dir": str(self.settings.public_dir),
         }
 
@@ -684,25 +749,66 @@ class PKIService:
             "public_dir": str(self.settings.public_dir),
         }
 
-    def export_public_bundle(self) -> bytes:
+    def export_state_checkpoint(self, *, actor: str = "local-admin") -> bytes:
+        with self.store.operation_lock():
+            state = self.store.save(self.store.load())
+            self.store.append_audit(
+                operation="state_checkpoint_exported",
+                result="success",
+                revision=state["revision"],
+                actor=actor,
+            )
+            checkpoint = current_checkpoint(state)
+            audit_bytes = (
+                self.store.audit_path.read_bytes() if self.store.audit_path.exists() else b""
+            )
+            return (
+                json.dumps(
+                    {
+                        "checkpoint_type": "document-signing-pki-state",
+                        "created_at": utc_now().isoformat(),
+                        "pki_id": pki_id(state),
+                        "revision": checkpoint["revision"],
+                        "semantic_sha256": checkpoint["semantic_sha256"],
+                        "audit_event_count": len(audit_bytes.splitlines()),
+                        "audit_sha256": hashlib.sha256(audit_bytes).hexdigest(),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n"
+            ).encode("utf-8")
+
+    def export_public_bundle(self, *, actor: str = "local-admin") -> bytes:
         if not self.initialized:
             raise OperationError("PKI store has not been initialized")
         with self.store.operation_lock():
             state = self.store.load()
-            self._rebuild_publication_locked(state)
+            self._rebuild_publication_locked(state, actor=actor)
+            state = self.store.load()
+            files = _read_public_directory(self.settings.public_dir)
             return _zip_directory(
                 self.settings.public_dir,
                 manifest={
                     "bundle_type": "corpsec-pki-public-publication",
                     "created_at": utc_now().isoformat(),
                     "private_material": False,
+                    "pki_id": pki_id(state),
+                    "revision": state["revision"],
+                    "publication_sha256": _publication_checkpoint(files),
                 },
             )
 
-    def export_maintenance_bundle(self) -> bytes:
+    def export_maintenance_bundle(self, *, actor: str = "local-admin") -> bytes:
         secret = self._bundle_integrity_secret()
         with self.store.operation_lock():
-            state = self.store.load()
+            state = self.store.save(self.store.load())
+            self.store.append_audit(
+                operation="maintenance_bundle_exported",
+                result="success",
+                revision=state["revision"],
+                actor=actor,
+            )
             files = {
                 "state.json": self.store.path.read_bytes(),
             }
@@ -717,6 +823,8 @@ class PKIService:
                     "private_material": False,
                     "schema_version": state["schema_version"],
                     "revision": state["revision"],
+                    "pki_id": pki_id(state),
+                    "semantic_sha256": semantic_checkpoint(state),
                 },
                 indent=2,
                 sort_keys=True,
@@ -725,10 +833,19 @@ class PKIService:
             _reject_private_material(data, name)
         return _zip_files(files)
 
-    def import_public_bundle(self, bundle: bytes, *, replace_existing: bool) -> ImportResult:
+    def import_public_bundle(
+        self,
+        bundle: bytes,
+        *,
+        replace_existing: bool,
+        actor: str = "local-admin",
+    ) -> ImportResult:
         files = _read_zip(bundle)
         _verify_public_bundle(files)
         with self.store.operation_lock():
+            if self.initialized:
+                state = self.store.load()
+                _assert_publication_matches_state(files, state)
             if (
                 self.settings.public_dir.exists()
                 and any(self.settings.public_dir.iterdir())
@@ -751,6 +868,13 @@ class PKIService:
             finally:
                 if backup.exists():
                     shutil.rmtree(backup)
+            if self.initialized:
+                self.store.append_audit(
+                    operation="publication_bundle_imported",
+                    result="success",
+                    revision=state["revision"],
+                    actor=actor,
+                )
         return ImportResult(
             "Publication bundle imported",
             f"Imported {len(files)} public files into {self.settings.public_dir}.",
@@ -761,7 +885,105 @@ class PKIService:
         bundle: bytes,
         *,
         replace_existing: bool,
+        actor: str = "local-admin",
+        expected_bundle_sha256: str | None = None,
     ) -> ImportResult:
+        if expected_bundle_sha256 and not hmac.compare_digest(
+            expected_bundle_sha256, hashlib.sha256(bundle).hexdigest()
+        ):
+            raise OperationError("uploaded bundle changed after its preview")
+        files, state, audit = self._read_maintenance_bundle(bundle)
+        with self.store.operation_lock():
+            if self.initialized:
+                current = self.store.load()
+                _assert_maintenance_descendant(current, state)
+            else:
+                self._assert_recovery_anchor(state)
+            if self.initialized and not replace_existing:
+                raise OperationError("local state already exists; explicit replacement is required")
+            state_backup: Path | None = None
+            public_backup: Path | None = None
+            try:
+                state_backup = _backup_directory(
+                    self.settings.state_dir,
+                    preserve_names={self.store.lock_path.name},
+                )
+                public_backup = _backup_directory(self.settings.public_dir)
+                state = self.store.save(state, allow_restore=True)
+                if audit is not None:
+                    _atomic_private_write(self.store.audit_path, audit)
+                self.publisher.rebuild(state)
+                state["publication_revision"] = state["revision"]
+                self.store.save(state)
+                self.store.append_audit(
+                    operation="maintenance_bundle_imported",
+                    result="success",
+                    revision=state["revision"],
+                    actor=actor,
+                )
+            except Exception:
+                try:
+                    if public_backup is not None:
+                        _restore_backup(self.settings.public_dir, public_backup)
+                finally:
+                    if state_backup is not None:
+                        _restore_backup(
+                            self.settings.state_dir,
+                            state_backup,
+                            preserve_names={self.store.lock_path.name},
+                        )
+                raise
+            finally:
+                for backup in (state_backup, public_backup):
+                    if backup is not None and backup.exists():
+                        shutil.rmtree(backup)
+        return ImportResult(
+            "Maintenance status imported",
+            f"Imported state revision {state['revision']} and rebuilt public files.",
+        )
+
+    def preview_maintenance_bundle(
+        self, bundle: bytes, *, replace_existing: bool
+    ) -> dict[str, Any]:
+        files, state, _audit = self._read_maintenance_bundle(bundle)
+        with self.store.operation_lock():
+            current = self.store.load() if self.initialized else None
+            try:
+                if current is not None:
+                    _assert_maintenance_descendant(current, state)
+                else:
+                    self._assert_recovery_anchor(state)
+                if current is not None and not replace_existing:
+                    raise OperationError(
+                        "local state already exists; explicit replacement is required"
+                    )
+                allowed = True
+                message = "Bundle is eligible for import."
+            except OperationError as exc:
+                allowed = False
+                message = str(exc)
+        result: dict[str, Any] = {
+            "allowed": allowed,
+            "message": message,
+            "bundle_sha256": hashlib.sha256(bundle).hexdigest(),
+            "pki_id": pki_id(state),
+            "revision": state["revision"],
+            "certificate_count": len(state["certificates"]),
+            "signer_count": sum(row["role"] == "signer" for row in state["certificates"]),
+            "crl_count": len(state["crls"]),
+            "revocation_count": len(state["revocations"]),
+            "continuity_checkpoints": len(state.get("continuity", {}).get("checkpoints", [])),
+        }
+        if current is not None:
+            result["current_revision"] = current["revision"]
+            result["current_certificate_count"] = len(current["certificates"])
+            result["current_crl_count"] = len(current["crls"])
+            result["current_revocation_count"] = len(current["revocations"])
+        return result
+
+    def _read_maintenance_bundle(
+        self, bundle: bytes
+    ) -> tuple[dict[str, bytes], dict[str, Any], bytes | None]:
         files = _read_zip(bundle)
         manifest = _json_file(files, "manifest.json")
         if manifest.get("bundle_type") != "corpsec-pki-full-maintenance-status":
@@ -791,46 +1013,41 @@ class PKIService:
             validate_state(state)
         except StateError as exc:
             raise OperationError(str(exc)) from exc
+        try:
+            validate_state_cryptography(state)
+        except (CryptoOperationError, StateError, ValueError, TypeError) as exc:
+            raise OperationError(
+                "maintenance state contains invalid cryptographic objects"
+            ) from exc
+        if state["store_config"].get("test_mode") is not self.settings.test_mode:
+            raise OperationError("maintenance state belongs to a different test/production profile")
+        _verify_maintenance_manifest(manifest, state)
         audit = files.get("audit.jsonl")
         if audit is not None:
             _reject_private_material(audit, "audit.jsonl")
-        with self.store.operation_lock():
-            if self.initialized and not replace_existing:
-                raise OperationError("local state already exists; explicit replacement is required")
-            state_backup: Path | None = None
-            public_backup: Path | None = None
-            try:
-                state_backup = _backup_directory(
-                    self.settings.state_dir,
-                    preserve_names={self.store.lock_path.name},
-                )
-                public_backup = _backup_directory(self.settings.public_dir)
-                self.store.save(state)
-                if audit is not None:
-                    _atomic_private_write(self.store.audit_path, audit)
-                self.publisher.rebuild(state)
-            except Exception:
-                try:
-                    if public_backup is not None:
-                        _restore_backup(self.settings.public_dir, public_backup)
-                finally:
-                    if state_backup is not None:
-                        _restore_backup(
-                            self.settings.state_dir,
-                            state_backup,
-                            preserve_names={self.store.lock_path.name},
-                        )
-                raise
-            finally:
-                for backup in (state_backup, public_backup):
-                    if backup is not None and backup.exists():
-                        shutil.rmtree(backup)
-        return ImportResult(
-            "Maintenance status imported",
-            f"Imported state revision {state['revision']} and rebuilt public files.",
-        )
+        return files, state, audit
+
+    def _assert_recovery_anchor(self, state: dict[str, Any]) -> None:
+        if self.settings.test_mode:
+            return
+        if not self.settings.recovery_pki_id or not self.settings.recovery_checkpoint:
+            raise OperationError(
+                "empty production recovery requires CORPSEC_RECOVERY_PKI_ID and "
+                "CORPSEC_RECOVERY_CHECKPOINT from an independently retained checkpoint"
+            )
+        if _compact_fingerprint(pki_id(state)) != _compact_fingerprint(
+            self.settings.recovery_pki_id
+        ):
+            raise OperationError("maintenance bundle does not match the recovery PKI identity")
+        revision_text, digest = self.settings.recovery_checkpoint.split(":", 1)
+        expected = {"revision": int(revision_text), "semantic_sha256": digest}
+        checkpoints = state.get("continuity", {}).get("checkpoints", [])
+        if expected != current_checkpoint(state) and expected not in checkpoints:
+            raise OperationError("maintenance bundle does not include the recovery checkpoint")
 
     def reset_local_store(self, *, confirmation: str) -> ImportResult:
+        if not self.settings.enable_reset:
+            raise OperationError("local reset is disabled by configuration")
         if confirmation != "DELETE LOCAL PKI STATE":
             raise OperationError("reset confirmation phrase did not match")
         with self.store.operation_lock():
@@ -849,7 +1066,9 @@ class PKIService:
             )
         return secret.encode("utf-8")
 
-    def _rebuild_publication_locked(self, state: dict[str, Any]) -> None:
+    def _rebuild_publication_locked(
+        self, state: dict[str, Any], *, actor: str = "local-admin"
+    ) -> None:
         self.publisher.rebuild(state)
         state["publication_revision"] = state["revision"]
         state = self.store.save(state)
@@ -857,6 +1076,7 @@ class PKIService:
             operation="publication_generated",
             result="success",
             revision=state["revision"],
+            actor=actor,
         )
 
     def _after_commit(
@@ -864,6 +1084,7 @@ class PKIService:
         state: dict[str, Any],
         *,
         operation: str,
+        actor: str = "local-admin",
         certificate_fingerprint: str | None = None,
         certificate_serial: str | None = None,
         details: dict[str, str | int | bool | None] | None = None,
@@ -874,6 +1095,7 @@ class PKIService:
                 operation=operation,
                 result="success",
                 revision=state["revision"],
+                actor=actor,
                 certificate_fingerprint=certificate_fingerprint,
                 certificate_serial=certificate_serial,
                 details=details,
@@ -1065,6 +1287,148 @@ def _maintenance_integrity(files: dict[str, bytes], secret: bytes) -> dict[str, 
     }
 
 
+def _compact_fingerprint(value: str) -> str:
+    return value.replace(":", "").upper()
+
+
+def _verify_maintenance_manifest(manifest: dict[str, Any], state: dict[str, Any]) -> None:
+    expected = {
+        "schema_version": state["schema_version"],
+        "revision": state["revision"],
+        "pki_id": pki_id(state),
+        "semantic_sha256": semantic_checkpoint(state),
+    }
+    for name, value in expected.items():
+        if name in manifest and manifest[name] != value:
+            raise OperationError(f"maintenance manifest {name} does not match state.json")
+    if state.get("continuity") and any(name not in manifest for name in expected):
+        raise OperationError("maintenance manifest is missing continuity identity fields")
+
+
+def _assert_maintenance_descendant(current: dict[str, Any], incoming: dict[str, Any]) -> None:
+    if pki_id(incoming) != pki_id(current):
+        raise OperationError("maintenance bundle belongs to a different PKI")
+    if incoming["revision"] < current["revision"]:
+        raise OperationError("maintenance bundle is stale; refusing to replace newer local state")
+    if incoming["revision"] == current["revision"]:
+        if semantic_checkpoint(incoming) != semantic_checkpoint(current):
+            raise OperationError(
+                "maintenance bundle diverges from local state at the same revision"
+            )
+        return
+    local_checkpoint = current_checkpoint(current)
+    incoming_checkpoints = incoming.get("continuity", {}).get("checkpoints", [])
+    if local_checkpoint not in incoming_checkpoints:
+        raise OperationError(
+            "maintenance bundle is not a descendant of local state; refusing a divergent fork"
+        )
+
+
+def _publication_checkpoint(files: dict[str, bytes]) -> str:
+    digests = {
+        name: hashlib.sha256(data).hexdigest()
+        for name, data in sorted(files.items())
+        if name != "manifest.json"
+    }
+    return hashlib.sha256(
+        json.dumps(digests, sort_keys=True, separators=(",", ":")).encode("ascii")
+    ).hexdigest()
+
+
+def _read_public_directory(root: Path) -> dict[str, bytes]:
+    if not root.exists():
+        return {}
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if any(part.startswith(TRANSACTION_BACKUP_PREFIX) for part in Path(relative).parts):
+            continue
+        files[relative] = path.read_bytes()
+    return files
+
+
+def _assert_publication_matches_state(files: dict[str, bytes], state: dict[str, Any]) -> None:
+    try:
+        revision = int(files["status/revision.txt"].decode("ascii").strip())
+    except (KeyError, UnicodeDecodeError, ValueError) as exc:
+        raise OperationError("public publication has an invalid state revision") from exc
+    if revision != state["revision"]:
+        raise OperationError("public publication revision does not match authoritative state")
+
+    root_row = next(row for row in state["certificates"] if row["role"] == "root_ca")
+    issuing_row = next(row for row in state["certificates"] if row["role"] == "issuing_ca")
+    root = certificate_from_record(root_row)
+    issuing = certificate_from_record(issuing_row)
+    expected_fixed = {
+        "ca/root-ca.cer": root.public_bytes(serialization.Encoding.DER),
+        "ca/root-ca.pem": root.public_bytes(serialization.Encoding.PEM),
+        "ca/document-signing-ca.cer": issuing.public_bytes(serialization.Encoding.DER),
+        "ca/document-signing-ca.pem": issuing.public_bytes(serialization.Encoding.PEM),
+        "ca/chain.pem": issuing.public_bytes(serialization.Encoding.PEM)
+        + root.public_bytes(serialization.Encoding.PEM),
+        "status/certificates.json": expected_status_json(state),
+    }
+    current_crls: dict[int, dict[str, Any]] = {}
+    for crl in state["crls"]:
+        prior = current_crls.get(crl["issuer_certificate_id"])
+        if prior is None or crl["crl_number"] > prior["crl_number"]:
+            current_crls[crl["issuer_certificate_id"]] = crl
+    expected_fixed["crl/root-ca.crl"] = base64.b64decode(
+        current_crls[root_row["id"]]["crl_der_b64"], validate=True
+    )
+    expected_fixed["crl/document-signing-ca.crl"] = base64.b64decode(
+        current_crls[issuing_row["id"]]["crl_der_b64"], validate=True
+    )
+    for name, expected in expected_fixed.items():
+        if files.get(name) != expected:
+            raise OperationError(f"public publication does not match state: {name}")
+
+    expected_signer_files = set()
+    for row in state["certificates"]:
+        if row["role"] != "signer":
+            continue
+        certificate = certificate_from_record(row)
+        for suffix, encoding in (
+            ("cer", serialization.Encoding.DER),
+            ("pem", serialization.Encoding.PEM),
+        ):
+            name = f"certs/{row['filename_stem']}.{suffix}"
+            expected_signer_files.add(name)
+            if files.get(name) != certificate.public_bytes(encoding):
+                raise OperationError(f"public publication does not match state: {name}")
+    actual_signer_files = {
+        name
+        for name in files
+        if Path(name).parent.as_posix() == "certs" and Path(name).suffix in {".cer", ".pem"}
+    }
+    if actual_signer_files != expected_signer_files:
+        raise OperationError("public signer certificate set does not match authoritative state")
+    expected_names = (
+        set(expected_fixed)
+        | expected_signer_files
+        | {
+            "policy/cps.html",
+            "fingerprints.txt",
+            "index.html",
+            "SHA256SUMS",
+            "status/revision.txt",
+        }
+    )
+    actual_names = set(files) - {"manifest.json"}
+    if actual_names != expected_names:
+        raise OperationError("public publication contains unexpected or missing files")
+
+    manifest = files.get("manifest.json")
+    if manifest is not None:
+        parsed = _json_file(files, "manifest.json")
+        if "pki_id" in parsed and parsed["pki_id"] != pki_id(state):
+            raise OperationError("public bundle PKI identity does not match authoritative state")
+        if "revision" in parsed and parsed["revision"] != state["revision"]:
+            raise OperationError("public bundle manifest revision does not match state")
+
+
 def _read_zip(bundle: bytes) -> dict[str, bytes]:
     if len(bundle) > MAX_BUNDLE_BYTES:
         raise OperationError("bundle exceeds the 16 MiB import limit")
@@ -1129,7 +1493,9 @@ def _verify_public_bundle(files: dict[str, bytes]) -> None:
     required = {
         "SHA256SUMS",
         "ca/root-ca.cer",
+        "ca/root-ca.pem",
         "ca/document-signing-ca.cer",
+        "ca/document-signing-ca.pem",
         "ca/chain.pem",
         "crl/root-ca.crl",
         "crl/document-signing-ca.crl",
@@ -1187,6 +1553,137 @@ def _verify_public_bundle(files: dict[str, bytes]) -> None:
     expected_files = set(files) - {"manifest.json", "SHA256SUMS"}
     if checksummed != expected_files:
         raise OperationError("SHA256SUMS must cover every public file exactly once")
+    try:
+        root = x509.load_der_x509_certificate(files["ca/root-ca.cer"])
+        issuing = x509.load_der_x509_certificate(files["ca/document-signing-ca.cer"])
+        root_pem = x509.load_pem_x509_certificate(files["ca/root-ca.pem"])
+        issuing_pem = x509.load_pem_x509_certificate(files["ca/document-signing-ca.pem"])
+        root_crl = x509.load_der_x509_crl(files["crl/root-ca.crl"])
+        issuing_crl = x509.load_der_x509_crl(files["crl/document-signing-ca.crl"])
+    except (KeyError, ValueError) as exc:
+        raise OperationError("public bundle contains an invalid certificate or CRL") from exc
+    if root.public_bytes(serialization.Encoding.DER) != root_pem.public_bytes(
+        serialization.Encoding.DER
+    ) or issuing.public_bytes(serialization.Encoding.DER) != issuing_pem.public_bytes(
+        serialization.Encoding.DER
+    ):
+        raise OperationError("public bundle DER and PEM certificates do not match")
+    if not certificate_signature_valid(root, root) or not certificate_signature_valid(
+        issuing, root
+    ):
+        raise OperationError("public CA certificate signatures are invalid")
+    if not crl_signature_valid(root_crl, root) or not crl_signature_valid(issuing_crl, issuing):
+        raise OperationError("public CRL signatures are invalid")
+    try:
+        chain_parts = files["ca/chain.pem"].split(b"-----END CERTIFICATE-----")
+        chain_certs = [
+            x509.load_pem_x509_certificate(part + b"-----END CERTIFICATE-----")
+            for part in chain_parts
+            if b"-----BEGIN CERTIFICATE-----" in part
+        ]
+    except (KeyError, ValueError) as exc:
+        raise OperationError("public bundle chain.pem is invalid") from exc
+    expected_chain = [
+        issuing.public_bytes(serialization.Encoding.DER),
+        root.public_bytes(serialization.Encoding.DER),
+    ]
+    if [cert.public_bytes(serialization.Encoding.DER) for cert in chain_certs] != expected_chain:
+        raise OperationError("public bundle chain.pem does not match the CA certificates")
+    signer_cer_stems = {
+        Path(name).stem
+        for name in files
+        if Path(name).parent.as_posix() == "certs" and Path(name).suffix == ".cer"
+    }
+    signer_pem_stems = {
+        Path(name).stem
+        for name in files
+        if Path(name).parent.as_posix() == "certs" and Path(name).suffix == ".pem"
+    }
+    if signer_cer_stems != signer_pem_stems:
+        raise OperationError("public signer certificate DER/PEM pairs are incomplete")
+    try:
+        for stem in signer_cer_stems:
+            der_certificate = x509.load_der_x509_certificate(files[f"certs/{stem}.cer"])
+            pem_certificate = x509.load_pem_x509_certificate(files[f"certs/{stem}.pem"])
+            if der_certificate.public_bytes(
+                serialization.Encoding.DER
+            ) != pem_certificate.public_bytes(serialization.Encoding.DER):
+                raise OperationError(f"public signer certificate pair does not match: {stem}")
+            if not certificate_signature_valid(der_certificate, issuing):
+                raise OperationError(f"public signer certificate signature is invalid: {stem}")
+        revision = int(files["status/revision.txt"].decode("ascii").strip())
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise OperationError("public bundle state revision is invalid") from exc
+    if revision < 1:
+        raise OperationError("public bundle state revision is invalid")
+    root_id = colon_hex(root.fingerprint(hashes.SHA256()))
+    if "pki_id" in manifest and manifest["pki_id"] != root_id:
+        raise OperationError("public bundle manifest PKI identity is invalid")
+    if "revision" in manifest and manifest["revision"] != revision:
+        raise OperationError("public bundle manifest revision is invalid")
+    if "publication_sha256" in manifest and manifest[
+        "publication_sha256"
+    ] != _publication_checkpoint(files):
+        raise OperationError("public bundle manifest publication checkpoint is invalid")
+    _verify_public_status(files, root, issuing, issuing_crl)
+
+
+def _verify_public_status(
+    files: dict[str, bytes],
+    root: x509.Certificate,
+    issuing: x509.Certificate,
+    issuing_crl: x509.CertificateRevocationList,
+) -> None:
+    try:
+        status = json.loads(files["status/certificates.json"])
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise OperationError("public status JSON is invalid") from exc
+    rows = status.get("certificates") if isinstance(status, dict) else None
+    if not isinstance(status, dict) or status.get("schema") != 1 or not isinstance(rows, list):
+        raise OperationError("public status JSON has an unsupported schema")
+    certificates = {
+        colon_hex(root.fingerprint(hashes.SHA256())): ("root_ca", root),
+        colon_hex(issuing.fingerprint(hashes.SHA256())): ("issuing_ca", issuing),
+    }
+    for name, data in files.items():
+        if name.startswith("certs/") and name.endswith(".cer"):
+            certificate = x509.load_der_x509_certificate(data)
+            fingerprint = colon_hex(certificate.fingerprint(hashes.SHA256()))
+            if fingerprint in certificates:
+                raise OperationError("public status contains duplicate CA/signer identity")
+            certificates[fingerprint] = ("signer", certificate)
+    if len(rows) != len(certificates):
+        raise OperationError("public status does not describe the complete certificate set")
+    revoked_serials = {item.serial_number for item in issuing_crl}
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise OperationError("public status contains an invalid certificate record")
+        fingerprint = row.get("fingerprint_sha256")
+        if fingerprint not in certificates or fingerprint in seen:
+            raise OperationError("public status contains an unknown or duplicate certificate")
+        seen.add(fingerprint)
+        role, certificate = certificates[fingerprint]
+        if row.get("role") != role or row.get("serial") != format(certificate.serial_number, "X"):
+            raise OperationError("public status certificate identity does not match encoding")
+        if row.get("issuer") != certificate.issuer.rfc4514_string():
+            raise OperationError("public status issuer does not match certificate encoding")
+        if row.get("common_name") != _certificate_name_value(certificate, NameOID.COMMON_NAME):
+            raise OperationError("public status subject does not match certificate encoding")
+        is_revoked = certificate.serial_number in revoked_serials and role == "signer"
+        if (row.get("status") == "revoked") != is_revoked:
+            raise OperationError("public status revocation status does not match the CRL")
+        if is_revoked and not isinstance(row.get("revoked_at"), str):
+            raise OperationError("public status is missing a revoked-at timestamp")
+    if seen != set(certificates):
+        raise OperationError("public status omits a published certificate")
+
+
+def _certificate_name_value(
+    certificate: x509.Certificate, oid: x509.ObjectIdentifier
+) -> str | None:
+    values = certificate.subject.get_attributes_for_oid(oid)
+    return values[0].value if values else None
 
 
 def _replace_directory(

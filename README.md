@@ -22,6 +22,9 @@ This project is still under active development. Do not use it for production key
 - Local reset workflow for disposable/test stores.
 - Audit log and checksummed JSON state.
 
+Production defaults disable initial setup and local reset. Enable initial setup only for the
+offline ceremony, then disable it again; keep reset disabled in production.
+
 ## What It Does Not Do
 
 - It does not store CA private keys.
@@ -56,6 +59,11 @@ Development extras:
 - `pytest-cov`
 - `httpx2`
 - `ruff`
+
+The runtime dependency set used by the container is recorded in `requirements.lock`, including
+wheel hashes. `build-requirements.lock` pins the Hatchling build environment by hash. The Dockerfile
+pins the Python base image by digest. Rebuilds should record the source commit and resulting
+application image digest for rollback.
 
 ## Application Layout
 
@@ -148,11 +156,15 @@ CORPSEC_STATE_HOST_PATH
 CORPSEC_PUBLIC_HOST_PATH
 CORPSEC_EXTERNAL_URL
 CORPSEC_TRUST_FORWARDED_PROTO
+CORPSEC_TRUSTED_HOSTS
 CORPSEC_ADMIN_USERNAME
 CORPSEC_ADMIN_PASSWORD_HASH
 CORPSEC_SESSION_SECRET
 CORPSEC_MAINTENANCE_BUNDLE_SECRET
+CORPSEC_RECOVERY_PKI_ID
+CORPSEC_RECOVERY_CHECKPOINT
 CORPSEC_ENABLE_INITIAL_SETUP
+CORPSEC_ENABLE_RESET
 ```
 
 Generate an admin password hash:
@@ -173,14 +185,26 @@ openssl rand -hex 32
 
 Generate a separate maintenance-bundle authentication secret with the same command and set it as `CORPSEC_MAINTENANCE_BUNDLE_SECRET`. Preserve it in approved secret storage; a replacement maintenance host needs the same value to verify and import full maintenance bundles.
 
+After each maintenance session, download the independent state checkpoint alongside the full
+maintenance bundle. It records the Root CA fingerprint, state revision, and authoritative-state
+digest. On an empty production recovery host, set `CORPSEC_RECOVERY_PKI_ID` and
+`CORPSEC_RECOVERY_CHECKPOINT=REVISION:semantic_sha256` from that separately retained checkpoint
+before importing the full bundle. The HMAC secret authenticates the archive; the independent
+checkpoint prevents an empty host from accepting an authentic but stale or unrelated archive.
+
 For non-loopback access, configure all of:
 
 ```text
 CORPSEC_EXTERNAL_URL=https://your-admin-host.example
+CORPSEC_TRUSTED_HOSTS=your-admin-host.example
 CORPSEC_ADMIN_USERNAME=...
 CORPSEC_ADMIN_PASSWORD_HASH=...
 CORPSEC_SESSION_SECRET=...
 ```
+
+`CORPSEC_TRUSTED_HOSTS` is a comma-separated allow-list for the `Host` header. Do not use
+`*` for an administrative deployment. `CORPSEC_TRUST_FORWARDED_PROTO` may be enabled only
+when the app is loopback-bound behind the trusted reverse proxy.
 
 ## Docker
 
@@ -219,6 +243,8 @@ The default Compose file uses:
 - disabled core dumps;
 - tmpfs for `/tmp`;
 - explicit persistent mounts for state and public output.
+- 512 MiB memory and one CPU by default, with bounded JSON-file logging; override these limits
+  only after reviewing the host capacity.
 
 ## Local Python Development
 
@@ -244,7 +270,10 @@ document-signing-pki verify-store
 document-signing-pki rebuild-publication
 document-signing-pki demo --output ./test-output --fast
 document-signing-pki refresh-root-crl --offline
+# Internal tests only; use synthetic output from the demo above.
+python scripts/check_publication.py --location ./test-output/test-public
 scripts/release-test.sh
+scripts/package-release.sh ./release-material
 ```
 
 `document-signing-pki` is the canonical command. The historical `corpsec-pki` command and `CORPSEC_` environment-variable prefix remain available for configuration compatibility.
@@ -318,7 +347,34 @@ It is intended for private backup, administrator transfer, or recovery to a repl
 
 The bundle is authenticated with `CORPSEC_MAINTENANCE_BUNDLE_SECRET`. Keep this secret outside the bundle and make it available through the approved secret-management process on every recovery or replacement maintenance host.
 
-Export a full maintenance status bundle after every completed maintenance session.
+Export a full maintenance status bundle and the independent state checkpoint after every completed
+maintenance session. An initialized host accepts a higher revision only when its current state
+checkpoint appears in the incoming bundle's continuity history. An empty production recovery host
+also requires `CORPSEC_RECOVERY_PKI_ID` and `CORPSEC_RECOVERY_CHECKPOINT` from that separately
+retained checkpoint.
+
+Full maintenance imports first show a preview of the incoming PKI identity, revision, certificate
+count, CRL count, and revocation count. Confirming the preview sends the same file digest with the
+import; a changed upload is rejected.
+
+`scripts/check_publication.py` is for **internal tests with synthetic PKI data only**.
+Do not use it against production stores, copies of production stores, or deployed
+production PKI folders/URLs. It is not a production monitoring tool and is not run
+automatically by the administration app. Any URL inputs must be controlled internal
+test endpoints. The script does not automatically identify production data.
+
+```bash
+python scripts/check_publication.py --location ./test-output/test-public
+```
+
+It checks synthetic publication checksums, signatures, chain order, and CRL expiry.
+Exit status `2` indicates a test CRL is inside the warning window; `1` indicates
+verification failure. Production publication verification requires a separately
+reviewed operational procedure or tool.
+
+After a reviewed commit, `scripts/package-release.sh` runs the release gate and retains the exact
+source archive and tested container image for offline rollback. It requires a clean worktree and
+writes a manifest plus `SHA256SUMS`; keep that output with the release record.
 
 ## Reset
 

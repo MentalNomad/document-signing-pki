@@ -8,6 +8,7 @@
   <article><strong>{{ counts['revoked'] }}</strong><span>Revoked</span></article>
 </div>
 {% if not publication.current %}<div class="alert danger">Public files are behind state revision {{ publication.state_revision }}. <a href="/publication">Rebuild publication</a>.</div>{% endif %}
+{% if not audit_status.healthy %}<div class="alert warning">Audit continuity needs review{% if audit_status.missing_revisions %}: missing revision(s) {{ audit_status.missing_revisions|join(', ') }}{% endif %}{% if audit_status.out_of_order %}; events are out of order{% endif %}{% if audit_status.malformed_lines %}; malformed line(s) {{ audit_status.malformed_lines }}{% endif %}.</div>{% endif %}
 <section>
   <div class="section-heading"><h2>Certificates</h2><a href="/certificates">View all</a></div>
   {% include "certificate_table.html" %}
@@ -18,4 +19,3 @@
   <tbody>{% for event in audit %}<tr><td>{{ event.occurred_at }}</td><td>{{ event.operation }}</td><td>{{ event.result }}</td><td>{{ event.revision }}</td></tr>{% else %}<tr><td colspan="4">No events.</td></tr>{% endfor %}</tbody></table>
 </section>
 {% endblock %}
-

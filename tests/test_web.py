@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 
 import httpx2
@@ -127,6 +128,7 @@ async def test_non_loopback_authentication(tmp_path):
         admin_username="pki-admin",
         admin_password_hash=hash_admin_password(password),
         session_secret="test-session-secret-value-that-is-long-enough",
+        trusted_hosts=("pki-admin.example.test",),
     )
     app = create_app(settings)
     async with _client(app, base_url="https://pki-admin.example.test") as client:
@@ -162,6 +164,7 @@ async def test_setup_page_allows_non_loopback_in_test_mode(tmp_path):
         admin_username="pki-admin",
         admin_password_hash=hash_admin_password(password),
         session_secret="test-session-secret-value-that-is-long-enough",
+        trusted_hosts=("pki-admin.example.test",),
     )
     app = create_app(settings)
     async with _client(app, base_url="https://pki-admin.example.test") as client:
@@ -208,6 +211,30 @@ async def test_maintenance_import_uses_raw_zip_and_csrf_header(tmp_path):
             )
             assert accepted.status_code == 200
             assert "Publication bundle imported" in accepted.text
+            full_bundle = service.export_maintenance_bundle()
+            preview = await client.post(
+                "/maintenance/preview/full",
+                content=full_bundle,
+                headers={
+                    "content-type": "application/zip",
+                    "x-csrf-token": token,
+                    "x-corpsec-replace": "yes",
+                },
+            )
+            assert preview.status_code == 200
+            assert preview.json()["allowed"] is True
+            restored = await client.post(
+                "/maintenance/import/full",
+                content=full_bundle,
+                headers={
+                    "content-type": "application/zip",
+                    "x-csrf-token": token,
+                    "x-corpsec-replace": "yes",
+                    "x-corpsec-preview-sha256": hashlib.sha256(full_bundle).hexdigest(),
+                },
+            )
+            assert restored.status_code == 200
+            assert "Maintenance status imported" in restored.text
     finally:
         setup.wipe()
 
@@ -233,6 +260,42 @@ async def test_maintenance_import_rejects_streamed_oversized_body(monkeypatch):
     with pytest.raises(HTTPException) as exc_info:
         await main_module._raw_zip_bundle(request)
     assert exc_info.value.status_code == 413
+
+
+@pytest.mark.anyio
+async def test_request_body_limit_rejects_chunked_form_without_content_length(tmp_path):
+    settings = Settings(
+        state_dir=tmp_path / "test-state",
+        public_dir=tmp_path / "test-public",
+        test_mode=True,
+    )
+    app = create_app(settings)
+    chunks = [b"x" * main_module.DEFAULT_REQUEST_BODY_BYTES, b"y"]
+    messages = []
+
+    async def receive():
+        body = chunks.pop(0)
+        return {"type": "http.request", "body": body, "more_body": bool(chunks)}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "path": "/login",
+        "raw_path": b"/login",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "scheme": "http",
+        "root_path": "",
+    }
+    await app(scope, receive, send)
+    assert messages[0]["type"] == "http.response.start"
+    assert messages[0]["status"] == 413
 
 
 @pytest.mark.anyio

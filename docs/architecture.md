@@ -37,7 +37,7 @@ An exclusive process lock serializes issuance, renewal, revocation, CRL generati
 
 ## Secret lifecycle
 
-Private key and passphrase form fields arrive in an HTTPS request body, are copied only as needed into mutable byte buffers, and are parsed or generated in RAM. They are never placed in application configuration, environment variables, command arguments, logs, database rows, or publication files. Mutable input and serialized-output buffers are overwritten in `finally` blocks where practical, and Python references are released. Maintenance ZIP uploads use raw request bodies rather than multipart parsing, avoiding upload-file spooling.
+Private key and passphrase form fields arrive in an HTTPS request body, are copied only as needed into mutable byte buffers, and are parsed or generated in RAM. They are never placed in application configuration, environment variables, command arguments, logs, database rows, or publication files. Mutable input and serialized-output buffers are overwritten in `finally` blocks where practical, and Python references are released. Request bodies are bounded while streaming; maintenance ZIP uploads use raw request bodies rather than multipart parsing, avoiding upload-file spooling.
 
 Cryptography library objects and the Python runtime may create internal immutable copies. Neither garbage collection nor a general-purpose operating system can guarantee immediate RAM erasure. The UI and documentation state this limit plainly.
 
@@ -47,7 +47,11 @@ Generated signer keys are returned once in a `Cache-Control: no-store` HTML resp
 
 Initial setup is a separate, loopback-only workflow. It can run with networking disabled and all assets local. It creates the Root and Issuing CA keys in one process, issues the public certificates and initial CRLs, persists only public material and non-secret CA state, and displays both encrypted CA private keys exactly once.
 
-Initial setup is disabled in normal production mode after the store is initialized. Root-key operations other than initial setup are deliberately absent from ordinary administration. Replacing or revoking the Issuing CA is an offline emergency procedure, not the end-entity revocation workflow.
+Initial setup is disabled by default in production and must be enabled only for the one-time
+offline ceremony, then disabled again after initialization. Local reset is disabled by default in
+production. Root-key operations other than initial setup are deliberately absent from ordinary
+administration. Replacing or revoking the Issuing CA is an offline emergency procedure, not the
+end-entity revocation workflow.
 
 ## Authentication and network boundary
 

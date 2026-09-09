@@ -131,6 +131,7 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
         ),
         root_key_size=2048 if fast else 4096,
         issuing_key_size=2048 if fast else 4096,
+        ceremony_time=utc_now() - timedelta(days=1095),
     )
     issued_ids: dict[str, int] = {}
     try:

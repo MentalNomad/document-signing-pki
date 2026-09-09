@@ -21,7 +21,7 @@ Scans fail on:
 - unexpected `.key`, `.p12`, or `.pfx` files;
 - secret form field names paired with non-redacted values in logs.
 
-The one-time result response is asserted separately: it must be `no-store`, contain the private output exactly once, omit it from headers/cookies/URLs, and clear its displayed DOM values on `pagehide`. No subsequent GET may recover the secret.
+The one-time result response is asserted separately: it must be `no-store`, contain the private output exactly once, omit it from headers/cookies/URLs, and clear its displayed DOM values, `defaultValue`, and text-node content on `pagehide`. No subsequent GET may recover the secret.
 
 The suite also asserts that sensitive routes never invoke a subprocess with key or passphrase arguments. Independent OpenSSL checks receive only public certificates/CRLs through files or standard input.
 

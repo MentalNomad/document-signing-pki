@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import Settings
 from app.crypto import PKIIdentity, SignerIdentity, wipe
@@ -24,6 +25,54 @@ from app.security import (
 from app.service import MAX_BUNDLE_BYTES, IssueRequest, OperationError, PKIService, SetupRequest
 
 BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_REQUEST_BODY_BYTES = 512 * 1024
+
+
+class RequestBodyTooLarge(Exception):
+    """Raised when a request exceeds the application body limit while streaming."""
+
+
+class RequestBodyLimitMiddleware:
+    def __init__(self, app, *, default_limit: int, bundle_limit: int):
+        self.app = app
+        self.default_limit = default_limit
+        self.bundle_limit = bundle_limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        limit = (
+            self.bundle_limit
+            if path.startswith("/maintenance/import") or path == "/maintenance/preview/full"
+            else self.default_limit
+        )
+        received_bytes = 0
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received_bytes
+            message = await receive()
+            if message.get("type") == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > limit:
+                    raise RequestBodyTooLarge
+            return message
+
+        async def tracked_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except RequestBodyTooLarge:
+            if response_started:
+                raise
+            await HTMLResponse("Request body is too large", status_code=413)(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -35,6 +84,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        default_limit=DEFAULT_REQUEST_BODY_BYTES,
+        bundle_limit=MAX_BUNDLE_BYTES,
+    )
     session_secret = settings.session_secret or secrets.token_urlsafe(48)
     application.add_middleware(
         SessionMiddleware,
@@ -44,6 +98,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         same_site="strict",
         https_only=bool(settings.external_url),
     )
+    if settings.trusted_hosts:
+        application.add_middleware(
+            TrustedHostMiddleware,
+            allowed_hosts=list(settings.trusted_hosts),
+        )
     application.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
     application.state.settings = settings
     application.state.service = service
@@ -53,7 +112,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def security_headers(request: Request, call_next):
         content_length = request.headers.get("content-length")
         body_limit = (
-            MAX_BUNDLE_BYTES if request.url.path.startswith("/maintenance/import") else 524288
+            MAX_BUNDLE_BYTES
+            if request.url.path.startswith("/maintenance/import")
+            or request.url.path == "/maintenance/preview/full"
+            else DEFAULT_REQUEST_BODY_BYTES
         )
         try:
             oversized = content_length is not None and int(content_length) > body_limit
@@ -151,6 +213,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limiter.clear(address)
         request.session.clear()
         request.session["authenticated"] = True
+        request.session["operator"] = username
         csrf_token(request)
         return RedirectResponse("/", status_code=303)
 
@@ -181,6 +244,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             counts=counts,
             publication=service.publication_status(),
             audit=service.audit_events(10),
+            audit_status=service.audit_status(),
         )
 
     @application.get("/certificates", response_class=HTMLResponse)
@@ -234,7 +298,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_admin(request, settings)
         form = await request.form()
         verify_csrf(request, form)
-        result = service.issue_signer(_issue_request(form))
+        result = service.issue_signer(_issue_request(form), actor=_actor(request))
         return _one_time_response(request, settings, service, result, "New signer credential")
 
     @application.get("/renew", response_class=HTMLResponse)
@@ -280,7 +344,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form = await request.form()
         verify_csrf(request, form)
         issue_request = _issue_request(form, supersedes_id=certificate_id)
-        result = service.issue_signer(issue_request)
+        result = service.issue_signer(issue_request, actor=_actor(request))
         return _one_time_response(
             request, settings, service, result, "Replacement signer credential"
         )
@@ -335,6 +399,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             reason,
             issuing_key_pem=issuing_key,
             issuing_key_passphrase=issuing_passphrase,
+            actor=_actor(request),
         )
         return _render(
             request,
@@ -369,6 +434,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = service.refresh_issuing_crl(
             issuing_key_pem=issuing_key,
             issuing_key_passphrase=issuing_passphrase,
+            actor=_actor(request),
         )
         return _render(
             request,
@@ -428,7 +494,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     ),
                     root_passphrase=root_passphrase,
                     issuing_passphrase=issuing_passphrase,
-                )
+                ),
+                actor=_actor(request),
             )
         except BaseException:
             wipe(root_passphrase)
@@ -453,7 +520,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_admin(request, settings)
         form = await request.form()
         verify_csrf(request, form)
-        service.rebuild_publication()
+        service.rebuild_publication(actor=_actor(request))
         return RedirectResponse("/publication", status_code=303)
 
     @application.get("/maintenance", response_class=HTMLResponse)
@@ -473,15 +540,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_admin(request, settings)
         form = await request.form()
         verify_csrf(request, form)
-        bundle = service.export_public_bundle()
+        bundle = service.export_public_bundle(actor=_actor(request))
         return _zip_response(bundle, "document-signing-pki-public-publication.zip")
+
+    @application.post("/maintenance/export/checkpoint")
+    async def export_state_checkpoint(request: Request):
+        require_admin(request, settings)
+        form = await request.form()
+        verify_csrf(request, form)
+        checkpoint = service.export_state_checkpoint(actor=_actor(request))
+        return Response(
+            checkpoint,
+            media_type="application/json",
+            headers={
+                "Content-Disposition": (
+                    'attachment; filename="document-signing-pki-state-checkpoint.json"'
+                )
+            },
+        )
 
     @application.post("/maintenance/export/full")
     async def export_maintenance_bundle(request: Request):
         require_admin(request, settings)
         form = await request.form()
         verify_csrf(request, form)
-        bundle = service.export_maintenance_bundle()
+        bundle = service.export_maintenance_bundle(actor=_actor(request))
         return _zip_response(bundle, "document-signing-pki-full-maintenance-status.zip")
 
     @application.post("/maintenance/import/public", response_class=HTMLResponse)
@@ -491,6 +574,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = service.import_public_bundle(
             await _raw_zip_bundle(request),
             replace_existing=request.headers.get("x-corpsec-replace") == "yes",
+            actor=_actor(request),
         )
         return _render(
             request,
@@ -510,6 +594,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = service.import_maintenance_bundle(
             await _raw_zip_bundle(request),
             replace_existing=request.headers.get("x-corpsec-replace") == "yes",
+            actor=_actor(request),
+            expected_bundle_sha256=request.headers.get("x-corpsec-preview-sha256"),
         )
         return _render(
             request,
@@ -522,9 +608,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             warnings=result.warnings,
         )
 
+    @application.post("/maintenance/preview/full")
+    async def preview_maintenance_bundle(request: Request):
+        require_admin(request, settings)
+        verify_csrf_header(request)
+        try:
+            preview = service.preview_maintenance_bundle(
+                await _raw_zip_bundle(request),
+                replace_existing=request.headers.get("x-corpsec-replace") == "yes",
+            )
+        except OperationError as exc:
+            return JSONResponse({"allowed": False, "message": str(exc)}, status_code=400)
+        return JSONResponse(preview, status_code=200 if preview["allowed"] else 409)
+
     @application.post("/maintenance/reset", response_class=HTMLResponse)
     async def reset_local_store(request: Request):
         require_admin(request, settings)
+        if not settings.enable_reset:
+            raise HTTPException(status_code=404, detail="local reset is disabled")
         form = await request.form()
         verify_csrf(request, form)
         result = service.reset_local_store(confirmation=_field(form, "confirmation", 64))
@@ -596,6 +697,13 @@ def _render(
         **context,
     }
     return HTMLResponse(template.render(payload), status_code=status_code)
+
+
+def _actor(request: Request) -> str:
+    value = request.session.get("operator")
+    if isinstance(value, str) and value and len(value) <= 128:
+        return value
+    return "local-admin"
 
 
 def _one_time_response(

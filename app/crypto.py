@@ -119,6 +119,8 @@ def generate_initial_pki(
 ) -> InitialPKI:
     _require_passphrase(root_passphrase, "Root CA")
     _require_passphrase(issuing_passphrase, "Issuing CA")
+    _require_rsa_key_size(root_key_size, "Root CA")
+    _require_rsa_key_size(issuing_key_size, "Issuing CA")
     now = now or utc_now()
     root_key = rsa.generate_private_key(public_exponent=65537, key_size=root_key_size)
     issuing_key = rsa.generate_private_key(public_exponent=65537, key_size=issuing_key_size)
@@ -234,10 +236,24 @@ def issue_signer_certificate(
     _require_passphrase(output_passphrase, "signer")
     if validity_days < 1 or validity_days > 1095:
         raise CryptoOperationError("signer validity must be between 1 and 1095 days")
+    _require_rsa_key_size(signer_key_size, "signer")
     now = now or utc_now()
+    if (
+        not issuing_certificate.not_valid_before_utc
+        <= now
+        <= issuing_certificate.not_valid_after_utc
+    ):
+        raise CryptoOperationError("Issuing CA is not currently valid")
+    if root_certificate is not None:
+        if not root_certificate.not_valid_before_utc <= now <= root_certificate.not_valid_after_utc:
+            raise CryptoOperationError("Root CA is not currently valid")
+        if not certificate_signature_valid(issuing_certificate, root_certificate):
+            raise CryptoOperationError("Issuing CA chain verification failed")
     signer_key = existing_private_key or rsa.generate_private_key(
         public_exponent=65537, key_size=signer_key_size
     )
+    if existing_private_key is not None:
+        _require_rsa_key_size(existing_private_key.key_size, "reused signer key")
     subject = x509.Name(
         [
             x509.NameAttribute(NameOID.COUNTRY_NAME, pki_identity.country),
@@ -251,6 +267,9 @@ def issue_signer_certificate(
             x509.NameAttribute(NameOID.EMAIL_ADDRESS, signer_identity.email),
         ]
     )
+    not_after = now + timedelta(days=validity_days)
+    if not_after > issuing_certificate.not_valid_after_utc:
+        raise CryptoOperationError("signer validity exceeds Issuing CA validity")
     certificate = (
         x509.CertificateBuilder()
         .subject_name(subject)
@@ -258,7 +277,7 @@ def issue_signer_certificate(
         .public_key(signer_key.public_key())
         .serial_number(serial_number)
         .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(days=validity_days))
+        .not_valid_after(not_after)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(signer_key.public_key()), False)
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_public_key(issuing_private_key.public_key()),
@@ -560,6 +579,11 @@ def _serialize_encrypted_key(key: rsa.RSAPrivateKey, passphrase: bytearray) -> b
 def _require_passphrase(passphrase: bytearray, label: str) -> None:
     if len(passphrase) < 12:
         raise CryptoOperationError(f"{label} passphrase must be at least 12 characters")
+
+
+def _require_rsa_key_size(key_size: int, label: str) -> None:
+    if key_size < 2048 or key_size % 256:
+        raise CryptoOperationError(f"{label} RSA key must be at least 2048 bits")
 
 
 def _ca_name(identity: PKIIdentity, common_name: str) -> x509.Name:

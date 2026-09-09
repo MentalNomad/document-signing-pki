@@ -8,6 +8,9 @@ After every issuance, renewal, revocation, or CRL refresh, export and privately 
 - `audit.jsonl` when present — append-only non-secret audit history;
 - `manifest.json` — metadata and an HMAC authenticated with `CORPSEC_MAINTENANCE_BUNDLE_SECRET`.
 
+Also download the independent state checkpoint. Keep it separately from the bundle; it records the
+Root fingerprint, state revision, and semantic state digest used to detect a divergent restore.
+
 Also retain a public publication bundle or a verified copy of the deployed public tree. `state/openssl-export/` is a derived local view and is rebuilt from state; it is not included in the maintenance bundle.
 
 Back up separately:
@@ -21,8 +24,8 @@ Private keys have separate offline custody. Maintain at least two encrypted Root
 ## Restore
 
 1. Build a clean, isolated Debian host from a reviewed image.
-2. Configure the same `CORPSEC_MAINTENANCE_BUNDLE_SECRET` used to export the bundle, then start the app on loopback with empty, correctly permissioned state and public directories.
-3. Use Maintenance → Import Full Maintenance Status Bundle and explicitly replace the empty store.
+2. Configure the same `CORPSEC_MAINTENANCE_BUNDLE_SECRET` used to export the bundle and, for production recovery, set `CORPSEC_RECOVERY_PKI_ID` and `CORPSEC_RECOVERY_CHECKPOINT` from the separately retained checkpoint. Start the app on loopback with empty, correctly permissioned state and public directories.
+3. Use Maintenance → Import Full Maintenance Status Bundle, review its preview, and explicitly replace the empty store.
 4. Run `document-signing-pki verify-store`; stop if its checksum or invariants fail.
 5. Compare `status/revision.txt` with the restored state revision and verify `SHA256SUMS`.
 6. Validate Root, Issuing CA, signer chains, and both current CRLs independently with OpenSSL.
