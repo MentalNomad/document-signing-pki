@@ -1,5 +1,5 @@
-# Digest pinned for the linux/amd64 Python 3.13 slim base published on 2026-09-07.
-FROM --platform=linux/amd64 python:3.13-slim@sha256:cc9dffa47c8294ba9bb795a8dfaeb7b76f2b30acade2c52a461a2999d127eb00
+# Digest pinned for the linux/amd64 Python 3.13 slim base published on 2026-10-21.
+FROM --platform=linux/amd64 python:3.13-slim@sha256:cf50a4f6ac4f026458b08d5222023d700ac806410dff5e9ca8728fa44f2b850f
 
 ARG APP_UID=10001
 ARG APP_GID=10001

@@ -25,6 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "certifi>=2026.10.19",
   "httpx2>=2,<3",
   "pytest>=8.4,<10",
   "pytest-cov>=6.2,<8",

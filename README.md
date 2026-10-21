@@ -58,6 +58,7 @@ Development extras:
 - `pytest`
 - `pytest-cov`
 - `httpx2`
+- `certifi>=2026.10.19` to exclude the compromised eMudhra/emSign trust roots.
 - `ruff`
 
 The runtime dependency set used by the container is recorded in `requirements.lock`, including
