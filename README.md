@@ -62,7 +62,7 @@ Development extras:
 - `ruff`
 
 The runtime dependency set used by the container is recorded in `requirements.lock`, including
-wheel hashes. `build-requirements.lock` pins the Hatchling build environment by hash. The Dockerfile
+wheel hashes. `build-requirements.lock` pins the Hatchling build environment and pip by hash. The Dockerfile
 pins the Python base image by digest. Rebuilds should record the source commit and resulting
 application image digest for rollback.
 
@@ -252,6 +252,7 @@ The default Compose file uses:
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
+python -m pip install --no-deps --require-hashes -r build-requirements.lock
 python -m pip install -e '.[dev]'
 pytest
 document-signing-pki serve
