@@ -8,9 +8,6 @@ version = "0.1.0"
 description = "Security-focused administration for a private organizational document-signing PKI"
 readme = "README.md"
 requires-python = ">=3.12"
-authors = [
-  { name = "Edward Iskra", email = "34785888+MentalNomad@users.noreply.github.com" },
-]
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [

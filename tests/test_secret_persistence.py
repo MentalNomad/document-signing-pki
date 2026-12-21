@@ -24,7 +24,7 @@ def test_unique_canary_never_reaches_project_state_public_or_logs(tmp_path, capl
         SetupRequest(
             identity=PKIIdentity(
                 country="US",
-                state_or_province="Virginia",
+                state_or_province="Test State",
                 locality="Canary Test",
                 organization="Canary Test Organization",
                 root_common_name="Canary Test Root CA",

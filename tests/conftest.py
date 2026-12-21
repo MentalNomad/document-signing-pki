@@ -22,7 +22,7 @@ def initialized_service(tmp_path):
     service = PKIService(settings)
     identity = PKIIdentity(
         country="US",
-        state_or_province="Virginia",
+        state_or_province="Test State",
         locality="Test City",
         organization="Example Organization, Inc.",
         root_common_name="Example Organization Test Root CA 2026",

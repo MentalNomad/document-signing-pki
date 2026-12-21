@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-import re
+from html.parser import HTMLParser
 
 import httpx2
 import pytest
@@ -17,10 +17,22 @@ from app.service import SetupRequest
 from tests.conftest import ISSUING_PASSPHRASE, MAINTENANCE_BUNDLE_SECRET, ROOT_PASSPHRASE
 
 
+class _CSRFParser(HTMLParser):
+    token: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "input" and self.token is None:
+            attributes = dict(attrs)
+            if attributes.get("name") == "csrf_token":
+                self.token = attributes.get("value")
+
+
 def _csrf(html: str) -> str:
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert match
-    return match.group(1)
+    parser = _CSRFParser()
+    parser.feed(html)
+    parser.close()
+    assert parser.token
+    return parser.token
 
 
 def _client(app, *, base_url: str = "http://testserver") -> httpx2.AsyncClient:
@@ -44,7 +56,7 @@ def _initialized_app(tmp_path):
         SetupRequest(
             identity=PKIIdentity(
                 country="US",
-                state_or_province="Virginia",
+                state_or_province="Test State",
                 locality="Test City",
                 organization="Web Test Organization",
                 root_common_name="Web Test Root CA",
@@ -179,6 +191,8 @@ async def test_setup_page_allows_non_loopback_in_test_mode(tmp_path):
         setup_page = await client.get("/setup")
         assert setup_page.status_code == 200
         assert "Initial Setup" in setup_page.text
+        assert 'name="country" value=' not in setup_page.text
+        assert 'name="state_or_province" value=' not in setup_page.text
         assert 'name="primary_host" required placeholder="pki.example.org"' in setup_page.text
         assert 'name="backup_host" required placeholder="backup-pki.example.org"' in setup_page.text
         assert 'name="primary_host" value=' not in setup_page.text

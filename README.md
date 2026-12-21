@@ -62,7 +62,7 @@ Development extras:
 - `ruff`
 
 The runtime dependency set used by the container is recorded in `requirements.lock`, including
-wheel hashes. `build-requirements.lock` pins the Hatchling build environment by hash. The Dockerfile
+wheel hashes. `build-requirements.lock` pins the Hatchling build environment and pip by hash. The Dockerfile
 pins the Python base image by digest. Rebuilds should record the source commit and resulting
 application image digest for rollback.
 
@@ -252,6 +252,7 @@ The default Compose file uses:
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
+python -m pip install --no-deps --require-hashes -r build-requirements.lock
 python -m pip install -e '.[dev]'
 pytest
 document-signing-pki serve
@@ -280,6 +281,11 @@ scripts/package-release.sh ./release-material
 `document-signing-pki` is the canonical command. The historical `corpsec-pki` command and `CORPSEC_` environment-variable prefix remain available for configuration compatibility.
 
 ## Operating Model
+
+For a first run, rehearse [initial setup](#initial-setup), [signer issuance and
+renewal](#issuance-and-renewal), and [revocation](#revocation) with a disposable
+test PKI. Then check [publication files](#public-validation-files) and rehearse
+[maintenance bundle recovery](#maintenance-bundles) on a separate test store.
 
 ### Initial Setup
 
@@ -465,4 +471,4 @@ Before production use:
 
 ## License
 
-Copyright © 2026 Edward Iskra. Released under the permissive [MIT License](LICENSE), allowing use, copying, modification, distribution, sublicensing, and sale subject to preservation of the copyright and license notice.
+Released under the [MIT License](LICENSE). Preserve the copyright and license notice when redistributing the software.

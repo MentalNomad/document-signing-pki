@@ -117,7 +117,7 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
         SetupRequest(
             identity=PKIIdentity(
                 country="US",
-                state_or_province="Virginia",
+                state_or_province="Test State",
                 locality="Test City",
                 organization="Example Organization TEST PKI",
                 root_common_name="Example Organization Disposable Test Root CA",
@@ -136,22 +136,22 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
     issued_ids: dict[str, int] = {}
     try:
         scenarios = (
-            ("Secretary", "Alex Secretary", "secretary@example.test", 1095, utc_now()),
+            ("Secretary", "Demo Secretary", "secretary@example.test", 1095, utc_now()),
             (
                 "President",
-                "Pat President",
+                "Demo President",
                 "president@example.test",
                 730,
                 utc_now() - timedelta(days=720),
             ),
             (
                 "Treasurer",
-                "Taylor Treasurer",
+                "Demo Treasurer",
                 "treasurer@example.test",
                 30,
                 utc_now() - timedelta(days=400),
             ),
-            ("Assistant Secretary", "Riley Revoked", "revoked@example.test", 730, utc_now()),
+            ("Assistant Secretary", "Demo Revoked Signer", "revoked@example.test", 730, utc_now()),
         )
         for role, name, email, validity, issuance_time in scenarios:
             result = service.issue_signer(

@@ -130,8 +130,9 @@ def test_maintenance_import_rolls_back_after_publication_failure(
         raise RuntimeError("simulated publication failure")
 
     monkeypatch.setattr(target.publisher, "rebuild", fail_rebuild)
-    with pytest.raises(RuntimeError, match="simulated publication failure"):
+    with pytest.raises(RuntimeError) as error:
         target.import_maintenance_bundle(bundle, replace_existing=True)
+    assert "simulated publication failure" in str(error.value)
 
     restored_state = {
         path.relative_to(target.settings.state_dir): path.read_bytes()
@@ -160,8 +161,9 @@ def test_maintenance_import_rejects_private_material(initialized_service):
     with zipfile.ZipFile(output, "w") as archive:
         for name, data in files.items():
             archive.writestr(name, data)
-    with pytest.raises(OperationError, match="private-key material"):
+    with pytest.raises(OperationError) as error:
         service.import_maintenance_bundle(output.getvalue(), replace_existing=True)
+    assert "private-key material" in str(error.value)
 
 
 def test_maintenance_import_rejects_tampered_bundle(initialized_service):
@@ -174,8 +176,9 @@ def test_maintenance_import_rejects_tampered_bundle(initialized_service):
     with zipfile.ZipFile(output, "w") as archive:
         for name, data in files.items():
             archive.writestr(name, data)
-    with pytest.raises(OperationError, match="integrity verification failed"):
+    with pytest.raises(OperationError) as error:
         service.import_maintenance_bundle(output.getvalue(), replace_existing=True)
+    assert "integrity verification failed" in str(error.value)
 
 
 def test_maintenance_import_rejects_stale_state(initialized_service):
@@ -196,8 +199,9 @@ def test_maintenance_import_rejects_stale_state(initialized_service):
         )
     )
     issued.wipe()
-    with pytest.raises(OperationError, match="stale"):
+    with pytest.raises(OperationError) as error:
         service.import_maintenance_bundle(stale_bundle, replace_existing=True)
+    assert "stale" in str(error.value)
 
 
 def test_maintenance_import_rejects_a_higher_revision_fork(initialized_service, tmp_path):
@@ -242,8 +246,9 @@ def test_maintenance_import_rejects_a_higher_revision_fork(initialized_service, 
             issuing_key_passphrase=bytearray(b"Issuing-Test-Passphrase-2026!"),
         )
     fork_bundle = fork.export_maintenance_bundle()
-    with pytest.raises(OperationError, match="divergent fork"):
+    with pytest.raises(OperationError) as error:
         service.import_maintenance_bundle(fork_bundle, replace_existing=True)
+    assert "divergent fork" in str(error.value)
 
 
 def test_old_public_bundle_cannot_replace_a_newer_revocation(initialized_service):
@@ -272,8 +277,9 @@ def test_old_public_bundle_cannot_replace_a_newer_revocation(initialized_service
         )
     finally:
         issued.wipe()
-    with pytest.raises(OperationError, match="revision"):
+    with pytest.raises(OperationError) as error:
         service.import_public_bundle(old_bundle, replace_existing=True)
+    assert "revision" in str(error.value)
 
 
 def test_state_checkpoint_is_independent_of_maintenance_bundle(initialized_service):
@@ -294,12 +300,13 @@ def test_maintenance_preview_reports_diff_and_binds_import_to_file(initialized_s
     assert preview["allowed"] is True
     assert preview["current_revision"] == preview["revision"]
     assert preview["bundle_sha256"] == hashlib.sha256(bundle).hexdigest()
-    with pytest.raises(OperationError, match="changed after its preview"):
+    with pytest.raises(OperationError) as error:
         service.import_maintenance_bundle(
             bundle + b"changed",
             replace_existing=True,
             expected_bundle_sha256=preview["bundle_sha256"],
         )
+    assert "changed after its preview" in str(error.value)
 
 
 def test_empty_production_recovery_requires_independent_checkpoint(tmp_path):
@@ -319,7 +326,7 @@ def test_empty_production_recovery_requires_independent_checkpoint(tmp_path):
         SetupRequest(
             identity=PKIIdentity(
                 country="US",
-                state_or_province="Virginia",
+                state_or_province="Test State",
                 locality="Recovery Test City",
                 organization="Recovery Test Organization",
                 root_common_name="Recovery Test Root CA",
@@ -346,8 +353,9 @@ def test_empty_production_recovery_requires_independent_checkpoint(tmp_path):
         maintenance_bundle_secret=MAINTENANCE_BUNDLE_SECRET,
     )
     target = PKIService(Settings(**target_settings))
-    with pytest.raises(OperationError, match="empty production recovery"):
+    with pytest.raises(OperationError) as error:
         target.import_maintenance_bundle(bundle, replace_existing=True)
+    assert "empty production recovery" in str(error.value)
     target_settings["recovery_pki_id"] = checkpoint["pki_id"]
     target_settings["recovery_checkpoint"] = (
         f"{checkpoint['revision']}:{checkpoint['semantic_sha256']}"
@@ -390,10 +398,12 @@ def test_public_bundle_rejects_duplicate_or_unchecked_files(initialized_service)
     with zipfile.ZipFile(output, "w") as archive:
         for name, data in files.items():
             archive.writestr(name, data)
-        with pytest.warns(UserWarning, match="Duplicate name"):
+        with pytest.warns(UserWarning) as warnings:
             archive.writestr("index.html", b"duplicate")
-    with pytest.raises(OperationError, match="duplicate file"):
+        assert any("Duplicate name" in str(warning.message) for warning in warnings)
+    with pytest.raises(OperationError) as error:
         service.import_public_bundle(output.getvalue(), replace_existing=True)
+    assert "duplicate file" in str(error.value)
 
     files["unexpected.html"] = b"unchecked"
     files = {
@@ -403,8 +413,9 @@ def test_public_bundle_rejects_duplicate_or_unchecked_files(initialized_service)
     with zipfile.ZipFile(output, "w") as archive:
         for name, data in files.items():
             archive.writestr(name, data)
-    with pytest.raises(OperationError, match="unsupported file"):
+    with pytest.raises(OperationError) as error:
         service.import_public_bundle(output.getvalue(), replace_existing=True)
+    assert "unsupported file" in str(error.value)
 
     files.pop("unexpected.html")
     files["SHA256SUMS"] = b"\xff"
@@ -412,5 +423,6 @@ def test_public_bundle_rejects_duplicate_or_unchecked_files(initialized_service)
     with zipfile.ZipFile(output, "w") as archive:
         for name, data in files.items():
             archive.writestr(name, data)
-    with pytest.raises(OperationError, match="ASCII text"):
+    with pytest.raises(OperationError) as error:
         service.import_public_bundle(output.getvalue(), replace_existing=True)
+    assert "ASCII text" in str(error.value)

@@ -18,11 +18,14 @@ RUN groupadd --gid ${APP_GID} corpsec \
     && useradd --uid ${APP_UID} --gid ${APP_GID} --create-home --shell /usr/sbin/nologin corpsec
 
 WORKDIR /opt/corpsec-pki
+RUN dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419+deb13u1
+COPY scripts/check_ca_trust.py /usr/local/lib/corpsec-pki/check_ca_trust.py
 COPY pyproject.toml requirements.lock build-requirements.lock README.md LICENSE ./
 COPY app ./app
 RUN python -m pip install --no-cache-dir --require-hashes \
       --requirement build-requirements.lock --requirement requirements.lock \
     && python -m pip install --no-cache-dir --no-build-isolation --no-deps . \
+    && python /usr/local/lib/corpsec-pki/check_ca_trust.py \
     && mkdir -p /var/lib/corpsec-pki /srv/pki-public \
     && chown -R corpsec:corpsec /var/lib/corpsec-pki /srv/pki-public
 

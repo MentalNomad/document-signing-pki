@@ -1,5 +1,66 @@
 # Security review
 
+## 2026-10-21 CA Trust Maintenance
+
+Completed the remaining eMudhra trust-store updates. The two PKI application
+containers already had fixed system CAs and certifi from the preceding rebuild,
+but pip 26.2.1 still bundled affected certificates. Updated pip to 26.2.2 in
+both application containers, the public test server image, and `keys/.venv`.
+The native environment retains certifi 2026.10.19. Host Debian pip is unchanged.
+
+The deployed images were patched with `Dockerfile.ca-update`, based on the
+exact existing images, without changing application code. The production and
+test PKI Compose configurations, credentials, mounts, users, read-only root
+filesystems, and security restrictions were verified unchanged. The separate
+static test server now runs as the unprivileged `nobody` user with a read-only
+root filesystem, no capabilities, no-new-privileges, and bounded resources.
+State and publication tree checksums matched before and after maintenance. No
+production CA keys or issued certificates were rotated or modified.
+
+The test HTTPS certificate had expired on September 7. Renewed only
+`test-runtime/certs/dev.crt` using its existing TLS key, retaining its subject
+and SANs. It is valid until October 21, 2027. A copy of the previous public
+certificate is `dev.crt.before-ca-20261021`; no private key was copied. A browser
+may need to trust the renewed self-signed test certificate again.
+
+Verification covered offline fingerprints and live rejection of both compromised
+test chains using system, certifi, and pip-vendored bundles wherever installed.
+Legitimate PyPI TLS connections succeed. Production health/login/CSS, test HTTPS
+health/login, the public static server, and the transcript website responded
+normally. The PKI unit suite passed all 46 tests.
+
+All four updated environments pass `pip check`. Full-project lint and format
+checks pass. The regular Dockerfile also builds successfully from the pinned
+base with the new pip lock; Docker still emits its existing advisory about the
+intentional `linux/amd64` platform pin. The live deployments retain these
+CA-only image IDs:
+
+```text
+corpsec-pki:local        sha256:7bf50a3c31dbda04744b1af1709b08a0cdde81dc7756c7b0c483242e830aa9b2
+corpsec-pki-public:ca-20261021 sha256:42e00eec95996c4c4eb455b5cf11e3f281bfe1f346cc8c7abdefea3181c2271d
+```
+
+Future normal image builds pin pip in `build-requirements.lock` and run
+`scripts/check_ca_trust.py`; the build fails if affected trust anchors remain.
+The static test server is now reproducible through
+`docker-compose.public-test.yml`:
+
+```bash
+docker compose -p corpsec-pki-public -f docker-compose.public-test.yml build
+docker compose -p corpsec-pki-public -f docker-compose.public-test.yml up -d --no-build
+```
+
+The public test service is deliberately limited to the read-only publication
+mount; it does not need write access to the container filesystem.
+
+The previous application and public base images remain tagged
+`corpsec-pki:before-pip-ca-20261021` and
+`corpsec-pki-public:before-pip-ca-20261021`. They retain pip's old CA bundle;
+do not redeploy them without applying the trust patch. Existing organization
+Root/Issuing CA certificates are unrelated to the compromised public roots.
+
+## Application Review
+
 Reviewed: 2026-09-08. Scope: application source, templates, state/publication handling, Docker defaults, dependency packaging, and documentation.
 
 The core controls are sound: private keys and passphrases are not intentionally persisted; sensitive responses are no-store; authentication, CSRF protection, TLS guards, restrictive browser headers, non-root/read-only Docker defaults, state checksums, and publication checks are present.

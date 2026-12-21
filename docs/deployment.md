@@ -82,12 +82,16 @@ Test authentication, CSRF rejection, logout, and all security headers before all
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
+python -m pip install --no-deps --require-hashes -r build-requirements.lock
 python -m pip install -e '.[dev]'
 pytest
 document-signing-pki serve
 ```
 
 The server intentionally disables Uvicorn access logs. Application code never logs request bodies.
+
+Bootstrap every new virtual environment with the hash-locked build requirements
+before installing other packages. This also replaces pip's bundled CA store.
 
 ## Public replication
 
@@ -116,6 +120,11 @@ Production publication verification and CRL reminders require a separately revie
 operational procedure or tool; this script is not that mechanism.
 
 ## Updates
+
+For the October 2026 public CA incident, see
+[CA trust maintenance](security-review.md#2026-10-21-ca-trust-maintenance).
+Builds now pin patched pip and check system and bundled Python trust stores.
+The separate static test server is managed with `docker-compose.public-test.yml`.
 
 Back up state and public data, run the release tests, review schema/profile changes, build a fresh image, and replace the container. Record the source commit and resulting image digest in the maintenance record. Retain the exact image plus `requirements.lock` and `build-requirements.lock` for offline rollback. The image must never contain `.env`, state, public output from a real organization, or any `.key`, `.p12`, or `.pfx` file.
 

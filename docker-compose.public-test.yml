@@ -1,0 +1,28 @@
+services:
+  public-test:
+    build:
+      context: .
+      dockerfile: Dockerfile.ca-update
+      args:
+        BASE_IMAGE: python:3.13-slim@sha256:cf50a4f6ac4f026458b08d5222023d700ac806410dff5e9ca8728fa44f2b850f
+        RUNTIME_USER: "65534:65534"
+    image: corpsec-pki-public:ca-20261021
+    container_name: corpsec-pki-public-test
+    restart: unless-stopped
+    network_mode: host
+    user: "65534:65534"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    working_dir: /srv/public
+    volumes:
+      - ./test-runtime/test-public:/srv/public:ro
+    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0"]

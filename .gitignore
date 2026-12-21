@@ -23,9 +23,12 @@ test-runtime/
 production-state/
 production-pki-public/
 docker-compose.test-lan.yml
+security_check.md
+release-material/
 *.key
 *.key.pem
 *.p12
 *.pfx
 corpsec-pki-*.zip
 document-signing-pki-*.zip
+/document-signing-pki-state-checkpoint.json

@@ -55,7 +55,7 @@ docker cp "$container_name:/tmp/test-container" "$release_tmp/test-container"
 docker logs "$container_name" > "$release_tmp/container.log" 2>&1
 "$PYTHON" scripts/scan_artifacts.py "$release_tmp/test-container" "$release_tmp/container.log"
 
-if docker history --no-trunc corpsec-pki:release-test | grep -Ei '(BEGIN [A-Z ]*PRIVATE KEY|\.p12|\.pfx)' >/dev/null; then
+if docker history --no-trunc corpsec-pki:release-test | grep -Fi -e 'PRIVATE KEY' -e '.p12' -e '.pfx' >/dev/null; then
   echo "container history contains a secret marker or secret-file reference" >&2
   exit 1
 fi

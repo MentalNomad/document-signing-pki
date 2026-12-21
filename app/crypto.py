@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -546,8 +545,8 @@ def certificate_details(certificate: x509.Certificate) -> dict[str, Any]:
 
 
 def slugify_role(value: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
-    return slug[:48] or "signer"
+    parts = "".join(char if char.isascii() and char.isalnum() else " " for char in value.lower())
+    return "-".join(parts.split())[:48] or "signer"
 
 
 def pem_to_base64(data: bytes | bytearray) -> str:

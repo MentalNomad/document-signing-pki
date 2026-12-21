@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtensionOID
 
 from app.config import Settings
-from app.crypto import SignerIdentity, certificate_from_record
+from app.crypto import SignerIdentity, certificate_from_record, slugify_role
 from app.publication import PublicationError
 from app.service import IssueRequest, OperationError, PKIService
 from app.state import StateError, checksum
@@ -21,7 +21,7 @@ def issue_secretary(service, setup_secrets, *, pfx: bool = True):
     return service.issue_signer(
         IssueRequest(
             signer=SignerIdentity(
-                common_name="Edward Example",
+                common_name="Demo Secretary",
                 email="secretary@example.test",
                 organizational_unit="Corporate Secretary",
                 signer_role="Secretary",
@@ -33,6 +33,19 @@ def issue_secretary(service, setup_secrets, *, pfx: bool = True):
             pkcs12_passphrase=(bytearray(b"PFX-Test-Passphrase-2026!") if pfx else None),
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        (" Assistant / SECRETARY 2 ", "assistant-secretary-2"),
+        ("Treasurer\N{EM DASH}\N{ARABIC-INDIC DIGIT TWO} Acting", "treasurer-acting"),
+        (" / _ ", "signer"),
+        ("a" * 47 + " / B", "a" * 47 + "-"),
+    ],
+)
+def test_signer_role_slug_preserves_publication_filename_format(role, expected):
+    assert slugify_role(role) == expected
 
 
 def test_initial_profiles_and_publication(initialized_service):
@@ -193,8 +206,9 @@ def test_wrong_ca_key_does_not_mutate_state(initialized_service):
         issuing_key_passphrase=bytearray(ROOT_PASSPHRASE.encode()),
         output_key_passphrase=bytearray(b"Output-Test-Passphrase!"),
     )
-    with pytest.raises(OperationError, match="does not match"):
+    with pytest.raises(OperationError) as error:
         service.issue_signer(request)
+    assert "does not match" in str(error.value)
     assert service.store.load()["revision"] == before
 
 
@@ -234,8 +248,9 @@ def test_checksum_tampering_is_detected(initialized_service):
     state = json.loads(path.read_text())
     state["store_config"]["organization"] = "Tampered"
     path.write_text(json.dumps(state), encoding="utf-8")
-    with pytest.raises(StateError, match="checksum"):
+    with pytest.raises(StateError) as error:
         service.store.load()
+    assert "checksum" in str(error.value)
 
 
 def test_recomputed_checksum_does_not_hide_certificate_metadata_tampering(initialized_service):
@@ -245,8 +260,9 @@ def test_recomputed_checksum_does_not_hide_certificate_metadata_tampering(initia
     state["certificates"][0]["common_name"] = "False Root Name"
     state["checksum_sha256"] = checksum(state)
     path.write_text(json.dumps(state), encoding="utf-8")
-    with pytest.raises(StateError, match="metadata|checkpoint"):
+    with pytest.raises(StateError) as error:
         service.store.load()
+    assert "metadata" in str(error.value) or "checkpoint" in str(error.value)
 
 
 def test_recomputed_checksum_rejects_malformed_state_shape(initialized_service):
@@ -256,8 +272,9 @@ def test_recomputed_checksum_rejects_malformed_state_shape(initialized_service):
     state["certificates"] = ["not-a-certificate"]
     state["checksum_sha256"] = checksum(state)
     path.write_text(json.dumps(state), encoding="utf-8")
-    with pytest.raises(StateError, match="certificate objects"):
+    with pytest.raises(StateError) as error:
         service.store.load()
+    assert "certificate objects" in str(error.value)
 
 
 def test_recomputed_checksum_does_not_hide_test_profile_tampering(initialized_service):
@@ -267,8 +284,9 @@ def test_recomputed_checksum_does_not_hide_test_profile_tampering(initialized_se
     state["store_config"]["test_mode"] = False
     state["checksum_sha256"] = checksum(state)
     path.write_text(json.dumps(state), encoding="utf-8")
-    with pytest.raises(StateError, match="test-mode|checkpoint"):
+    with pytest.raises(StateError) as error:
         service.store.load()
+    assert "test-mode" in str(error.value) or "checkpoint" in str(error.value)
 
 
 def test_recomputed_checksum_does_not_hide_revocation_tampering(initialized_service):
@@ -286,8 +304,9 @@ def test_recomputed_checksum_does_not_hide_revocation_tampering(initialized_serv
         state["revocations"] = []
         state["checksum_sha256"] = checksum(state)
         path.write_text(json.dumps(state), encoding="utf-8")
-        with pytest.raises(StateError, match="CRL and revocation|checkpoint"):
+        with pytest.raises(StateError) as error:
             service.store.load()
+        assert "CRL and revocation" in str(error.value) or "checkpoint" in str(error.value)
     finally:
         issued.wipe()
 
@@ -298,7 +317,7 @@ def test_renewal_uses_new_key_and_does_not_revoke_old(initialized_service):
     replacement = service.issue_signer(
         IssueRequest(
             signer=SignerIdentity(
-                common_name="Edward Example",
+                common_name="Demo Secretary",
                 email="secretary@example.test",
                 organizational_unit="Corporate Secretary",
                 signer_role="Secretary",
@@ -336,11 +355,11 @@ def test_compromised_signer_key_cannot_be_reused(initialized_service):
             issuing_key_pem=bytearray(setup_secrets.private_keys["issuing-ca-private-key.pem"]),
             issuing_key_passphrase=bytearray(ISSUING_PASSPHRASE.encode()),
         )
-        with pytest.raises(OperationError, match="compromised"):
+        with pytest.raises(OperationError) as error:
             service.issue_signer(
                 IssueRequest(
                     signer=SignerIdentity(
-                        common_name="Edward Example",
+                        common_name="Demo Secretary",
                         email="secretary@example.test",
                         organizational_unit="Corporate Secretary",
                         signer_role="Secretary",
@@ -358,6 +377,7 @@ def test_compromised_signer_key_cannot_be_reused(initialized_service):
                     existing_signer_key_passphrase=bytearray(b"Signer-Test-Passphrase-2026!"),
                 )
             )
+        assert "compromised" in str(error.value)
     finally:
         original.wipe()
 
@@ -402,40 +422,44 @@ def test_malformed_stored_certificate_blocks_state_use(initialized_service):
             )
             record["certificate_der_b64"] = "bm90LWEtY2VydGlmaWNhdGU="
             state["revision"] += 1
-            with pytest.raises(StateError, match="malformed"):
+            with pytest.raises(StateError) as error:
                 service.store.save(state)
+            assert "malformed" in str(error.value)
     finally:
         issued.wipe()
 
 
 def test_test_mode_requires_separate_named_paths(tmp_path):
-    with pytest.raises(ValueError, match="test-specific"):
+    with pytest.raises(ValueError) as error:
         Settings(
             state_dir=tmp_path / "state",
             public_dir=tmp_path / "public",
             test_mode=True,
         ).validate()
+    assert "test-specific" in str(error.value)
 
 
 def test_publication_refuses_preexisting_secret_file(initialized_service):
     service, _ = initialized_service
     forbidden = service.settings.public_dir / "accidental.key"
     forbidden.write_text("-----BEGIN PRIVATE KEY-----\ndummy\n-----END PRIVATE KEY-----\n")
-    with pytest.raises(PublicationError, match="forbidden secret-file"):
+    with pytest.raises(PublicationError) as error:
         service.rebuild_publication()
+    assert "forbidden secret-file" in str(error.value)
 
 
 def test_partial_authentication_configuration_is_rejected(tmp_path):
-    with pytest.raises(ValueError, match="configured together"):
+    with pytest.raises(ValueError) as error:
         Settings(
             state_dir=tmp_path / "state",
             public_dir=tmp_path / "public",
             admin_username="incomplete",
         ).validate()
+    assert "configured together" in str(error.value)
 
 
 def test_non_loopback_requires_trusted_hosts(tmp_path):
-    with pytest.raises(ValueError, match="trusted host"):
+    with pytest.raises(ValueError) as error:
         Settings(
             state_dir=tmp_path / "auth-state",
             public_dir=tmp_path / "auth-public",
@@ -445,6 +469,7 @@ def test_non_loopback_requires_trusted_hosts(tmp_path):
             admin_password_hash="hash",
             session_secret="session-secret",
         ).validate()
+    assert "trusted host" in str(error.value)
 
 
 def test_production_reset_is_disabled_by_default(tmp_path):
@@ -458,12 +483,13 @@ def test_production_reset_is_disabled_by_default(tmp_path):
             session_secret="configured-session-secret",
         )
     )
-    with pytest.raises(OperationError, match="reset is disabled"):
+    with pytest.raises(OperationError) as error:
         service.reset_local_store(confirmation="DELETE LOCAL PKI STATE")
+    assert "reset is disabled" in str(error.value)
 
 
 def test_production_ceremony_cannot_run_behind_external_url(tmp_path):
-    with pytest.raises(ValueError, match="external admin URL"):
+    with pytest.raises(ValueError) as error:
         Settings(
             state_dir=tmp_path / "production-state",
             public_dir=tmp_path / "production-public",
@@ -471,3 +497,4 @@ def test_production_ceremony_cannot_run_behind_external_url(tmp_path):
             external_url="https://pki-admin.example.test",
             enable_initial_setup=True,
         ).validate()
+    assert "external admin URL" in str(error.value)

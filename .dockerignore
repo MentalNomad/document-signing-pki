@@ -13,6 +13,11 @@ test-runtime
 .env
 .env.*
 docker-compose.test-lan.yml
+security_check.md
+release-material
+**/corpsec-pki-*.zip
+**/document-signing-pki-*.zip
+document-signing-pki-state-checkpoint.json
 production-state
 production-pki-public
 *.key
