@@ -15,7 +15,7 @@ Use this procedure only for confirmed or suspected CA-key compromise, an unusabl
 5. If the old Issuing CA certificate must be revoked, add it to the Root CA’s offline revocation records, generate and cryptographically verify a new Root CRL, and increment the Root CRL number. The current application does not automate this emergency state transition.
 6. Create a fresh application state store for the replacement hierarchy or use a separately reviewed migration tool. Never edit a checksummed `state.json` by hand. Retain the old public certificates, CRLs, audit data, and signed-document validation records as a read-only historical PKI.
 7. Reissue every still-authorized signer with a new keypair under the replacement Issuing CA. Do not reuse keys after a CA compromise unless a written risk decision explicitly permits it.
-8. Publish the replacement chain, both current CRLs, signer certificates, status metadata, fingerprints, and checksums identically to both publication hosts.
+8. Publish the replacement chain, both current CRLs, signer certificates, status metadata, fingerprints, and checksums identically to each configured publication host.
 9. Verify the new hierarchy and both CRLs independently with OpenSSL, then perform the LibreOffice/PDF acceptance test documented in `docs/libreoffice-signing.md`.
 10. Notify relying parties of the old and new Root/Issuing fingerprints, revocation effective time, and any required trust-store changes through an authenticated out-of-band channel.
 

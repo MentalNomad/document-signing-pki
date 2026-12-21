@@ -498,3 +498,30 @@ def test_production_ceremony_cannot_run_behind_external_url(tmp_path):
             enable_initial_setup=True,
         ).validate()
     assert "external admin URL" in str(error.value)
+
+
+@pytest.mark.parametrize("initialized_service", [""], indirect=True)
+def test_single_publication_host(initialized_service):
+    service, keys = initialized_service
+    issued = issue_secretary(service, keys, pfx=False)
+    issued.wipe()
+    restarted = PKIService(service.settings)
+    state = restarted.store.load()
+    assert len(state["certificates"]) == 3
+    base = "http://pki.example.test"
+    for record in state["certificates"]:
+        ext = certificate_from_record(record).extensions
+        issuer = "document-signing-ca" if record["role"] == "signer" else "root-ca"
+        points = ext.get_extension_for_class(x509.CRLDistributionPoints).value
+        assert [name.value for point in points for name in point.full_name] == [
+            f"{base}/crl/{issuer}.crl"
+        ]
+        if record["role"] != "root_ca":
+            aia = ext.get_extension_for_class(x509.AuthorityInformationAccess).value
+            assert [item.access_location.value for item in aia] == [f"{base}/ca/{issuer}.cer"]
+        policies = ext.get_extension_for_class(x509.CertificatePolicies).value
+        assert policies[0].policy_qualifiers == [f"{base}/policy/cps.html"]
+    index = service.settings.public_dir.joinpath("index.html").read_text()
+    assert "Published at <code>pki.example.test</code>." in index
+    assert "Published identically" not in index
+    assert restarted.publication_status()["current"]

@@ -312,7 +312,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             service,
             "renew_select.html",
             title="Renew or reissue certificates",
-            signers=signers,
+            inventory=signers,
         )
 
     @application.get("/certificates/{certificate_id}/renew", response_class=HTMLResponse)

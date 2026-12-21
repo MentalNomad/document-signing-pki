@@ -33,7 +33,7 @@ ssh -L 8443:127.0.0.1:8443 administrator@debian-host
 
 Then open `http://127.0.0.1:8443/`. The production profile disables initial setup and reset by default. For the one-time offline ceremony, keep the admin reverse proxy disabled and leave `CORPSEC_EXTERNAL_URL` empty, set `CORPSEC_ENABLE_INITIAL_SETUP=true`, restart, complete setup, capture both encrypted CA keys from the one-time response, export a full maintenance status bundle, then set it back to `false`, configure the reverse proxy settings, and restart the container. Never enable reset in production.
 
-Review the generated public PKI HTML document at `pki-public/index.html` before publishing it and confirm its “Published identically at” statement contains those same two hosts. Do not correct a mismatch only by hand-editing that generated file: publication rebuilds overwrite it, and the certificate AIA, CRL Distribution Point, and policy URLs were fixed from the setup values when each certificate was issued.
+Review the generated public PKI HTML document at `pki-public/index.html` before publishing it and confirm its footer lists the primary and only the configured mirror, if any. Do not correct a mismatch only by hand-editing that generated file: publication rebuilds overwrite it, and the certificate AIA, CRL Distribution Point, and policy URLs were fixed from the setup values when each certificate was issued.
 
 After every mutation, use Maintenance to download both the full maintenance status bundle and the
 independent state checkpoint. Keep the full bundle and its HMAC secret private, and retain the
@@ -95,7 +95,7 @@ before installing other packages. This also replaces pip's bundled CA store.
 
 ## Public replication
 
-Mirror the complete `pki-public/` directory unchanged to the web root of both publication hosts. Confirm matching `SHA256SUMS` and matching hashes for the two `.cer` and two `.crl` files. Do not use a destructive synchronization option until administrators verify that the destination is dedicated exclusively to this PKI.
+Mirror the complete `pki-public/` directory unchanged to the web root of each configured publication host. Confirm matching `SHA256SUMS` and matching hashes for the two `.cer` and two `.crl` files. Do not use a destructive synchronization option until administrators verify that the destination is dedicated exclusively to this PKI.
 
 The Publication page compares the local public tree against authoritative state, including the
 current CRLs, certificate set, status data, and revision. A public bundle from an older revision is

@@ -18,7 +18,7 @@ Offline organization Root CA
 | Document Signing Issuing CA | RSA 4096 / SHA-256 | 7 years | `CA:true`, `pathLen:0`; `keyCertSign`, `cRLSign` |
 | Document signer | RSA 3072 / SHA-256 | 2 years | `CA:false`; `digitalSignature`, `contentCommitment` (the X.509 bit historically named `nonRepudiation`); no EKU |
 
-The Root certificate carries both Root CRL distribution points and the CPS URLs. The Issuing CA carries both Root `caIssuers` AIA URLs, both Root CRL distribution points, and the CPS URLs. Each signer carries both Issuing CA `caIssuers` URLs, both Issuing CA CRL distribution points, and the CPS URLs. The default paths and filenames are defined by `app/crypto.py` and `app/publication.py`; hostnames are required setup values with no software defaults.
+Each configured host contributes one policy URL and one applicable CRL URL per certificate. The Root and Issuing CA certificates reference the Root CRL; signers reference the Issuing CA CRL. The Issuing CA and signer certificates also include one issuer download URL per host. Setup requires a primary host and accepts an optional backup; neither has a default.
 
 The certificate/CRL bytes produced by the application are interoperable with OpenSSL, Windows certificate stores, LibreOffice, and PDF validators. The application uses `cryptography` for its operations and presents OpenSSL-compatible inspection commands; operators should perform independent OpenSSL validation before production use.
 
@@ -65,5 +65,5 @@ Authentication uses a configured administrator username and an Argon2 password h
 2. **OpenSSL text database versus application state.** Two writable authorities would be unsafe. A portable, checksummed JSON snapshot is authoritative; OpenSSL-style `index.txt`, `serial`, and `crlnumber` files are generated for inspection and disaster recovery but are not a second writable database.
 3. **One-time browser display versus guaranteed erasure.** `no-store`, no persistent browser storage, DOM clearing, and private-window guidance reduce exposure but cannot guarantee removal from browser or OS memory.
 4. **PKCS#12 download versus no secret files.** PKCS#12 is constructed in RAM and downloaded from the one-time response using a browser Blob only after explicit user action.
-5. **High-availability publication URLs.** The two locations are redundant alternatives; validators are not guaranteed to try them in order. The application checks that generated extensions contain both but does not claim failover semantics.
+5. **High-availability publication URLs.** If the primary is not highly available, mirror to a second independent host. Validators may not try both URLs or use them in order.
 6. **PDF acceptance.** The application can prove chain, signature, and revocation mechanics. It cannot make a private Root automatically trusted or determine legal/recipient acceptance.

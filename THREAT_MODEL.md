@@ -26,7 +26,7 @@ Reverse proxy (optional) -> FastAPI process -> checksummed JSON state
                                   +----------> OpenSSL verifier (public inputs only)
 ```
 
-The administrator workstation, operating system, browser, server kernel, Python runtime, `cryptography`, and OpenSSL are trusted computing base components. The public directory and both publication hosts are untrusted for confidentiality but must be integrity-checkable. Recipients and their PDF validators are outside the administrative trust boundary.
+The administrator workstation, operating system, browser, server kernel, Python runtime, `cryptography`, and OpenSSL are trusted computing base components. The public directory and all configured publication hosts are untrusted for confidentiality but must be integrity-checkable. Recipients and their PDF validators are outside the administrative trust boundary.
 
 ## In-scope attackers and failures
 

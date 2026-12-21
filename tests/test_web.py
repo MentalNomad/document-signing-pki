@@ -120,6 +120,11 @@ async def test_security_headers_csrf_and_one_time_secret(tmp_path):
             )
             next_page = await client.get("/certificates")
             assert "-----BEGIN ENCRYPTED PRIVATE KEY-----" not in next_page.text
+            renew = await client.get("/renew")
+            assert renew.status_code == 200
+            assert "Web Secretary" in renew.text
+            signer = next(item for item in service.inventory() if item["role"] == "signer")
+            assert f'href="/certificates/{signer["id"]}/renew"' in renew.text
 
         for root in (service.settings.state_dir, service.settings.public_dir):
             for path in root.rglob("*"):
@@ -194,7 +199,7 @@ async def test_setup_page_allows_non_loopback_in_test_mode(tmp_path):
         assert 'name="country" value=' not in setup_page.text
         assert 'name="state_or_province" value=' not in setup_page.text
         assert 'name="primary_host" required placeholder="pki.example.org"' in setup_page.text
-        assert 'name="backup_host" required placeholder="backup-pki.example.org"' in setup_page.text
+        assert 'name="backup_host" placeholder="backup-pki.example.org"' in setup_page.text
         assert 'name="primary_host" value=' not in setup_page.text
         assert 'name="backup_host" value=' not in setup_page.text
 

@@ -8,6 +8,24 @@ The core security invariant is simple: CA and signer private keys are accepted o
 
 This project is still under active development. Do not use it for production keys until you have reviewed the threat model, tested backup/restore, rehearsed offline setup, and accepted the operational constraints.
 
+**[Open the illustrated administrator walkthrough](docs/usage-guide.md)** — follow two test signers from first issuance through renewal, revocation and recovery preview.
+
+## Quick walkthrough
+
+1. Rehearse in **TEST MODE** with separate disposable storage. In **Initial Setup**, enter the primary publication host and an optional mirror and save both encrypted CA keys immediately. Keep the Root key offline.
+2. Choose **Issue** to create a signer credential. Save the one-time key and optional encrypted PKCS#12 file before leaving the result page.
+3. Use **Certificates → Renew** to replace a credential. Match the original serial under **Revoke** if it must be retired; renewal alone leaves it active.
+4. Check **CRLs** and **Publication**, then publish the same files to every configured host. Keep the full maintenance bundle and independent checkpoint private.
+
+![Public validation page showing the original signer certificate revoked and its replacement valid](docs/screenshots/18-public-validation.png)
+
+<details>
+<summary>See the administrator’s view of the replacement</summary>
+
+![Inspection of the replacement signer certificate and its publication URLs](docs/screenshots/06-certificate-details.png)
+
+</details>
+
 ## What It Does
 
 - Initial Root CA and Document Signing Issuing CA setup.
@@ -130,13 +148,17 @@ The project has two distinct web surfaces:
 2. Public PKI publication
    - Static files from `pki-public/`.
    - Can be hosted by nginx, Apache, Caddy, S3/static hosting, GitHub Pages-style static hosting, or any ordinary static file server.
-   - Certificate AIA and CRL Distribution Point URLs are generated from the primary and backup publication hostnames supplied during setup.
+   - Certificate AIA and CRL Distribution Point URLs are generated from the primary and optional backup hostnames supplied during setup.
 
 PDF validators generally use the signed PDF, embedded signer certificate, trusted Root CA, Issuing CA cert, and CRL URLs. They do not use `status/certificates.json`; that file is for humans and automation.
 
 ### Publication URL customization
 
-Before Initial Setup, enter the real PKI hostnames in the two required publication-host fields. They intentionally have no defaults; examples are `pki.example.org` and `backup-pki.example.org`. Review the generated public PKI HTML document at `pki-public/index.html` before deployment and confirm its “Published identically at” statement contains the intended hosts.
+In **Initial Setup**, enter a primary hostname such as `pki.example.org` without a scheme or path. Leave the backup blank to publish at one host. Neither field has a default.
+
+**If the primary is not highly available, we recommend mirroring to a second independent host** such as `backup-pki.example.org`. Publish identical files to each host and check each one; validators may not try an alternate URL.
+
+Review `pki-public/index.html` before deployment. Its footer should say “Published at” for one host or “Published identically at” for two.
 
 The same setup values are embedded in certificate AIA, CRL Distribution Point, and policy URLs. Do not change only the generated HTML: `pki-public/index.html` is overwritten during publication rebuilds, and an HTML edit cannot alter URLs already embedded in certificates. To change publication hosts after certificates have been issued, follow an approved migration/reissuance procedure.
 
@@ -344,11 +366,11 @@ Use this to move or mirror public files to a public host. The import path verifi
 
 ### Full Maintenance Status Bundle
 
-This private ZIP contains administrative continuity files:
+Unlike the public bundle, this private ZIP preserves the records needed to resume administration:
 
-- `state.json`
-- `audit.jsonl` when present
-- `manifest.json`
+- `state.json`: CA configuration, certificate records, serial and CRL counters, revocations, CRL history and revision history.
+- `audit.jsonl` when present: the administrative event log, including operations, actors, times and outcomes.
+- `manifest.json`: PKI identity, schema version, revision, state digest and bundle authentication data.
 
 It is intended for private backup, administrator transfer, or recovery to a replacement signing VM. It is scanned for private-key markers before export and import, but it still contains sensitive operational metadata and should be stored securely.
 

@@ -12,7 +12,7 @@ MAINTENANCE_BUNDLE_SECRET = "Maintenance-Bundle-Test-Secret-2026!"
 
 
 @pytest.fixture
-def initialized_service(tmp_path):
+def initialized_service(tmp_path, request):
     settings = Settings(
         state_dir=tmp_path / "test-state",
         public_dir=tmp_path / "test-public",
@@ -29,7 +29,7 @@ def initialized_service(tmp_path):
         issuing_common_name="Example Organization Test Document Signing CA 2026",
         contact_email="pki@example.test",
         primary_host="pki.example.test",
-        backup_host="pki-backup.example.test",
+        backup_host=getattr(request, "param", "pki-backup.example.test"),
     )
     secrets = service.setup(
         SetupRequest(

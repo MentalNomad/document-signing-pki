@@ -1,6 +1,6 @@
 # Public PKI directory
 
-The configured public root is safe to mirror byte-for-byte to both publication hosts:
+The configured public root is safe to mirror byte-for-byte to each configured publication host:
 
 ```text
 pki-public/

@@ -26,7 +26,7 @@ External recipients must follow their own trust policy. Do not instruct a bank o
 
 ## Sign a PDF
 
-LibreOffice does not request AIA or CRL URLs during signing. Both redundant locations are already embedded in the signer certificate.
+LibreOffice does not request AIA or CRL URLs during signing. The configured publication URLs are already embedded in the signer certificate.
 
 1. Finalize and save the editable source.
 2. Choose **File → Export As → Export as PDF**.
@@ -57,7 +57,7 @@ openssl crl -inform DER \
   -noout -issuer -lastupdate -nextupdate -crlnumber
 ```
 
-Inspect the signer certificate and confirm both Issuing CA AIA URLs and both Issuing CA CRL distribution points:
+Inspect the signer certificate and confirm the Issuing CA AIA and CRL URLs for each configured host:
 
 ```bash
 openssl x509 -in pki-public/certs/<signer-file>.pem -noout -text

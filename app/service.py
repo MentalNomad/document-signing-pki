@@ -1194,10 +1194,10 @@ class PKIService:
     def _validate_identity(identity: PKIIdentity) -> None:
         if len(identity.country) != 2 or not identity.country.isalpha():
             raise OperationError("country must be a two-letter code")
-        for hostname in (identity.primary_host, identity.backup_host):
+        for hostname in identity.publication_hosts:
             if not hostname or "/" in hostname or ":" in hostname or " " in hostname:
                 raise OperationError("publication hostnames must be bare DNS names")
-        if identity.primary_host == identity.backup_host:
+        if identity.primary_host.lower() == identity.backup_host.lower():
             raise OperationError("primary and backup publication hosts must differ")
         required = (
             identity.state_or_province,

@@ -266,6 +266,13 @@ def _cps_html(config: dict[str, Any]) -> str:
 
 def _index_html(config: dict[str, Any], certificates: list[dict[str, Any]]) -> str:
     organization = html.escape(config["organization"])
+    primary = html.escape(config["primary_host"])
+    backup = html.escape(config["backup_host"])
+    location = (
+        f"Published identically at <code>{primary}</code> and <code>{backup}</code>."
+        if backup
+        else f"Published at <code>{primary}</code>."
+    )
     signer_rows = []
     for cert in certificates:
         if cert["role"] != "signer":
@@ -293,7 +300,7 @@ def _index_html(config: dict[str, Any], certificates: list[dict[str, Any]]) -> s
 <h2>Signer certificates</h2><table><thead><tr><th>Name</th><th>Role</th><th>Serial</th><th>Status</th><th>Certificate</th></tr></thead><tbody>{"".join(signer_rows)}</tbody></table>
 <h2>Revocation</h2><ul><li><a href="crl/root-ca.crl">Root CA CRL</a></li><li><a href="crl/document-signing-ca.crl">Document Signing CA CRL</a></li></ul>
 <h2>Verification data</h2><ul><li><a href="policy/cps.html">Certificate Practice Statement</a></li><li><a href="fingerprints.txt">Fingerprints</a></li><li><a href="SHA256SUMS">Checksums</a></li><li><a href="status/certificates.json">Status JSON</a></li></ul>
-<p>Published identically at <code>{html.escape(config["primary_host"])}</code> and <code>{html.escape(config["backup_host"])}</code>.</p></body></html>
+<p>{location}</p></body></html>
 """
 
 

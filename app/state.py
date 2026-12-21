@@ -706,19 +706,25 @@ def _validate_certificate_profiles(
             for oid, value in expected_subject.items()
         ):
             raise StateError("CA subject does not match immutable store identity")
-        expected_crl_urls = {
-            f"http://{config['primary_host']}/crl/root-ca.crl",
-            f"http://{config['backup_host']}/crl/root-ca.crl",
-        }
+        expected_crl_urls = _publication_urls(config, "crl/root-ca.crl")
         if _crl_urls(certificate) != expected_crl_urls:
             raise StateError("CA CRL distribution points do not match immutable PKI identity")
-        if row["role"] == "issuing_ca" and _aia_urls(certificate) != {
-            f"http://{config['primary_host']}/ca/root-ca.cer",
-            f"http://{config['backup_host']}/ca/root-ca.cer",
-        }:
+        if row["role"] == "issuing_ca" and _aia_urls(certificate) != _publication_urls(
+            config, "ca/root-ca.cer"
+        ):
             raise StateError("Issuing CA AIA does not match immutable PKI identity")
         if row["role"] == "root_ca" and _aia_urls(certificate):
             raise StateError("Root CA must not contain an AIA in the application profile")
+
+
+def _publication_urls(config: dict[str, Any], path: str) -> set[str]:
+    primary, backup = config["primary_host"], config["backup_host"]
+    if not isinstance(primary, str) or not primary or not isinstance(backup, str):
+        raise StateError("invalid publication host configuration")
+    # Earlier setups accepted case variants. Preserve their signed URLs verbatim.
+    if primary == backup:
+        raise StateError("duplicate publication hosts")
+    return {f"http://{host}/{path}" for host in (primary, backup) if host}
 
 
 def _validate_signer_profile(
@@ -763,14 +769,8 @@ def _validate_signer_profile(
         _name_value(certificate.subject, oid) != value for oid, value in expected_subject.items()
     ):
         raise StateError("signer subject does not match immutable store identity")
-    expected_aia = {
-        f"http://{config['primary_host']}/ca/document-signing-ca.cer",
-        f"http://{config['backup_host']}/ca/document-signing-ca.cer",
-    }
-    expected_crl = {
-        f"http://{config['primary_host']}/crl/document-signing-ca.crl",
-        f"http://{config['backup_host']}/crl/document-signing-ca.crl",
-    }
+    expected_aia = _publication_urls(config, "ca/document-signing-ca.cer")
+    expected_crl = _publication_urls(config, "crl/document-signing-ca.crl")
     if _aia_urls(certificate) != expected_aia or _crl_urls(certificate) != expected_crl:
         raise StateError("signer publication URLs do not match immutable PKI identity")
     if not isinstance(row.get("signer_role"), str) or not row["signer_role"].strip():

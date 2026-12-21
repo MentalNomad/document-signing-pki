@@ -33,42 +33,34 @@ class PKIIdentity:
     issuing_common_name: str
     contact_email: str
     primary_host: str
-    backup_host: str
+    backup_host: str = ""
 
     @property
-    def root_crl_urls(self) -> tuple[str, str]:
-        return (
-            f"http://{self.primary_host}/crl/root-ca.crl",
-            f"http://{self.backup_host}/crl/root-ca.crl",
-        )
+    def publication_hosts(self) -> tuple[str, ...]:
+        return (self.primary_host, self.backup_host) if self.backup_host else (self.primary_host,)
+
+    def _urls(self, path: str) -> tuple[str, ...]:
+        return tuple(f"http://{host}/{path}" for host in self.publication_hosts)
 
     @property
-    def issuing_crl_urls(self) -> tuple[str, str]:
-        return (
-            f"http://{self.primary_host}/crl/document-signing-ca.crl",
-            f"http://{self.backup_host}/crl/document-signing-ca.crl",
-        )
+    def root_crl_urls(self) -> tuple[str, ...]:
+        return self._urls("crl/root-ca.crl")
 
     @property
-    def root_aia_urls(self) -> tuple[str, str]:
-        return (
-            f"http://{self.primary_host}/ca/root-ca.cer",
-            f"http://{self.backup_host}/ca/root-ca.cer",
-        )
+    def issuing_crl_urls(self) -> tuple[str, ...]:
+        return self._urls("crl/document-signing-ca.crl")
 
     @property
-    def issuing_aia_urls(self) -> tuple[str, str]:
-        return (
-            f"http://{self.primary_host}/ca/document-signing-ca.cer",
-            f"http://{self.backup_host}/ca/document-signing-ca.cer",
-        )
+    def root_aia_urls(self) -> tuple[str, ...]:
+        return self._urls("ca/root-ca.cer")
 
     @property
-    def cps_urls(self) -> tuple[str, str]:
-        return (
-            f"http://{self.primary_host}/policy/cps.html",
-            f"http://{self.backup_host}/policy/cps.html",
-        )
+    def issuing_aia_urls(self) -> tuple[str, ...]:
+        return self._urls("ca/document-signing-ca.cer")
+
+    @property
+    def cps_urls(self) -> tuple[str, ...]:
+        return self._urls("policy/cps.html")
 
 
 @dataclass(frozen=True, slots=True)
@@ -598,7 +590,7 @@ def _ca_name(identity: PKIIdentity, common_name: str) -> x509.Name:
     )
 
 
-def _authority_information_access(urls: tuple[str, str]) -> x509.AuthorityInformationAccess:
+def _authority_information_access(urls: tuple[str, ...]) -> x509.AuthorityInformationAccess:
     return x509.AuthorityInformationAccess(
         [
             x509.AccessDescription(
@@ -610,7 +602,7 @@ def _authority_information_access(urls: tuple[str, str]) -> x509.AuthorityInform
     )
 
 
-def _crl_distribution_points(urls: tuple[str, str]) -> x509.CRLDistributionPoints:
+def _crl_distribution_points(urls: tuple[str, ...]) -> x509.CRLDistributionPoints:
     return x509.CRLDistributionPoints(
         [
             x509.DistributionPoint(
@@ -623,7 +615,7 @@ def _crl_distribution_points(urls: tuple[str, str]) -> x509.CRLDistributionPoint
     )
 
 
-def _certificate_policies(urls: tuple[str, str]) -> x509.CertificatePolicies:
+def _certificate_policies(urls: tuple[str, ...]) -> x509.CertificatePolicies:
     return x509.CertificatePolicies([x509.PolicyInformation(ANY_POLICY_OID, list(urls))])
 
 
