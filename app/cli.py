@@ -143,7 +143,8 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
         ),
         root_key_size=2048 if fast else 4096,
         issuing_key_size=2048 if fast else 4096,
-        ceremony_time=utc_now() - timedelta(days=1095),
+        # Keep the demo Root CRL within its 180-day lifetime while showing expired signers.
+        ceremony_time=utc_now() - timedelta(days=90),
     )
     issued_ids: dict[str, int] = {}
     try:
@@ -153,15 +154,15 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
                 "President",
                 "Demo President",
                 "president@example.test",
-                730,
-                utc_now() - timedelta(days=720),
+                60,
+                utc_now() - timedelta(days=50),
             ),
             (
                 "Treasurer",
                 "Demo Treasurer",
                 "treasurer@example.test",
                 30,
-                utc_now() - timedelta(days=400),
+                utc_now() - timedelta(days=40),
             ),
             ("Assistant Secretary", "Demo Revoked Signer", "revoked@example.test", 730, utc_now()),
         )

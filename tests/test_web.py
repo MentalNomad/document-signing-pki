@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
+import sys
 from html.parser import HTMLParser
 
 import httpx2
@@ -330,6 +332,14 @@ async def test_demo_has_all_required_states_and_no_keys(tmp_path):
     inventory = app.state.service.inventory()
     statuses = {item["status"] for item in inventory if item["role"] == "signer"}
     assert {"valid", "expiring soon", "expired", "revoked"} <= statuses
+    # The demo is the input to the README's offline publication check.
+    checked = subprocess.run(
+        [sys.executable, "scripts/check_publication.py", "--location", str(settings.public_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert checked.returncode == 0, checked.stderr
     signer_id = next(item["id"] for item in inventory if item["role"] == "signer")
     async with _client(app) as client:
         for path in (
