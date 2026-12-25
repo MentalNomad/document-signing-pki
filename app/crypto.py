@@ -545,6 +545,29 @@ def pem_to_base64(data: bytes | bytearray) -> str:
     return base64.b64encode(bytes(data)).decode("ascii")
 
 
+def sharing_signer_keys(state: dict[str, Any], certificate_ids: set[int]) -> set[int]:
+    """Compare the actual public keys, independent of names, SKIs and renewal links."""
+    if not certificate_ids:
+        return set()
+    keys = {
+        row["id"]: certificate_from_record(row)
+        .public_key()
+        .public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        for row in state["certificates"]
+        if row["role"] == "signer"
+    }
+    selected = {keys[cert_id] for cert_id in certificate_ids}
+    return {cert_id for cert_id, key in keys.items() if key in selected}
+
+
+def compromised_signers(state: dict[str, Any]) -> set[int]:
+    # Older stores may have a keyCompromise record for just one of several serials.
+    return sharing_signer_keys(
+        state,
+        {r["certificate_id"] for r in state["revocations"] if r["reason"] == "keyCompromise"},
+    )
+
+
 def certificate_from_record(record: dict[str, Any]) -> x509.Certificate:
     try:
         der = base64.b64decode(record["certificate_der_b64"], validate=True)

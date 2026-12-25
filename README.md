@@ -10,12 +10,14 @@ This project is still under active development. Do not use it for production key
 
 **[Open the illustrated administrator walkthrough](docs/usage-guide.md)** — follow two test signers from first issuance through renewal, revocation and recovery preview.
 
+**Already operating a PKI?** Read the [rollout and rollback guide](docs/rollout-rollback.md) before changing software. Existing state needs no startup migration, setup ceremony or key replacement. Rehearse with disposable data and obtain explicit approval before production work.
+
 ## Quick walkthrough
 
 1. Rehearse in **TEST MODE** with separate disposable storage. In **Initial Setup**, enter the primary publication host and an optional mirror and save both encrypted CA keys immediately. Keep the Root key offline.
 2. Choose **Issue** to create a signer credential. Save the one-time key and optional encrypted PKCS#12 file before leaving the result page.
 3. Use **Certificates → Renew** to replace a credential. Match the original serial under **Revoke** if it must be retired; renewal alone leaves it active.
-4. Check **CRLs** and **Publication**, then publish the same files to every configured host. Keep the full maintenance bundle and independent checkpoint private.
+4. Check **CRLs** and **Publication**, then distribute and independently verify the files on each configured host. Keep the full maintenance bundle and independent checkpoint private.
 
 ![Public validation page showing the original signer certificate revoked and its replacement valid](docs/screenshots/18-public-validation.png)
 
@@ -158,7 +160,7 @@ In **Initial Setup**, enter a primary hostname such as `pki.example.org` without
 
 **If the primary is not highly available, we recommend mirroring to a second independent host** such as `backup-pki.example.org`. Publish identical files to each host and check each one; validators may not try an alternate URL.
 
-Review `pki-public/index.html` before deployment. Its footer should say “Published at” for one host or “Published identically at” for two.
+Review `pki-public/index.html` before deployment. Its footer should list the configured publication host or hosts. This list describes the intended destinations; it does not verify delivery.
 
 The same setup values are embedded in certificate AIA, CRL Distribution Point, and policy URLs. Do not change only the generated HTML: `pki-public/index.html` is overwritten during publication rebuilds, and an HTML edit cannot alter URLs already embedded in certificates. To change publication hosts after certificates have been issued, follow an approved migration/reissuance procedure.
 
@@ -334,11 +336,15 @@ Recommended production practice:
 
 Signer issuance requires the Issuing CA private key and passphrase for that operation. The app validates that the key matches the Issuing CA certificate, signs the new signer certificate, commits the record, rebuilds public files, and displays the signer private key once.
 
-Renewal/reissue can either generate a new signer key or reuse an existing signer private key supplied by the administrator.
+Renewal generates a fresh key by default. Reuse requires a matching renewal source and is refused if **any** signer certificate with that public key has a `keyCompromise` revocation. A fresh-key replacement remains possible.
 
 ### Revocation
 
-Revocation requires the Issuing CA private key and passphrase. The app records the revocation, generates a new Issuing CA CRL, and rebuilds public files.
+For **Key compromise**, review every listed serial: the app includes all unrevoked signer certificates sharing the selected public keys, including expired certificates and renewals. Other reasons apply only to the selected serials. Existing revocations retain their original reason and date. Confirmation requires the Issuing CA key and passphrase. The app records the affected serials together and signs one new local Issuing CA CRL.
+
+On older stores, **compromised key** means a related certificate was revoked for compromise but this serial is not on the CRL. Do not use it. The dashboard and `verify-store` flag the gap without changing state. Obtain incident-response approval to review and revoke the remaining serials explicitly. A rebuild updates the public status label; it does not revoke certificates.
+
+**Local is not public.** If rebuilding the local files fails after revocation, the new CRL is still in state. Withhold the files, resolve the failure and rebuild from state; do not undo or repeat the revocation. **Publication** reports local consistency only. The app neither uploads nor checks public hosts. After authorized distribution, independently compare each host's served CRL with the expected SHA-256 fingerprint, check its signature, number, validity and affected serials, and record the result per host.
 
 Root CRL refresh is intentionally a CLI-only offline workflow:
 
@@ -347,6 +353,8 @@ document-signing-pki refresh-root-crl --offline
 ```
 
 ## Maintenance Bundles
+
+If an import reports **Import recovery required**, stop writes and distribution. Preserve both working directories, including hidden `.maintenance-backup-*` entries. Do not retry, reset or downgrade. Follow the [interrupted import procedure](docs/rollout-rollback.md#interrupted-import-preserve-the-evidence).
 
 The `Maintenance` page supports four bundle workflows.
 
@@ -467,7 +475,10 @@ Focused tests:
 pytest tests/test_core.py
 pytest tests/test_bundles.py
 pytest tests/test_web.py
+pytest tests/test_shared_keys.py tests/test_rollback.py tests/test_publication_status.py
 ```
+
+The last command exercises shared-key revocation, recovery after interrupted imports and the distinction between local files and remote delivery. It uses disposable stores and in-process web requests. For an existing installation, also rehearse the [upgrade and rollback procedure](docs/rollout-rollback.md) with synthetic data.
 
 Run linting:
 

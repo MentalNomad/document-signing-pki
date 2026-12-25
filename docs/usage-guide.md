@@ -50,11 +50,15 @@ The replacement has serial `2002`. **Renewal does not revoke the old certificate
 
 ## Revoke the original
 
-Open **Revoke**. Match the serial, not just the name. Select only `2000` and choose **Review revocation**. This rehearsal uses **Cessation of operation** as a sample reason; choose the actual reason in practice.
+Open **Revoke**. Match the serial, not just the name. Select only `2000`, choose **Cessation of operation** for this rehearsal, then **Review revocation**.
+
+For an actual **Key compromise**, review all affected serials. The list expands to every unrevoked signer certificate sharing the selected keys. If another renewal changes the list before confirmation, review it again. A legacy **compromised key** warning means that serial still needs attention: it has not been revoked. Do not use the key again.
 
 ![Original serial 2000 selected while 2001 and 2002 remain unchecked](screenshots/12-revoke-select.png)
 
-Check the name, role, serial and reason again. Authorize with the Issuing CA, check the confirmation box and choose **Revoke and publish CRL**. This records a persistent revocation and regenerates the local certificate revocation list (CRL).
+Check the name, role, serial and reason again. Authorize with the Issuing CA, check the confirmation box and choose **Revoke and generate local CRL**. This records a persistent revocation and signs a local certificate revocation list (CRL). Save the expected CRL SHA-256 fingerprint for independent verification.
+
+> The screenshots below show the earlier interface. Buttons and results that say “publish” or “published” refer only to local generation. No public host was contacted.
 
 ![Revocation confirmation for the original Records Officer credential](screenshots/13-revoke-confirm.png)
 
@@ -62,11 +66,11 @@ Check the name, role, serial and reason again. Authorize with the Issuing CA, ch
 
 ## Refresh the revocation list
 
-On **CRLs**, check the issuer, latest number, **Verified** and **Next update**. The Issuing CA list advanced from `2000` to `2001` on revocation. CRL numbers and certificate serials are separate sequences.
+On **CRLs**, check the issuer, latest number, **Signature verified locally** and **Next update**. The Issuing CA list advanced from `2000` to `2001` on revocation. CRL numbers and certificate serials are separate sequences.
 
 ![Verified Issuing CA and Root lists above the refresh form](screenshots/15-crls.png)
 
-Refresh before expiry even when no other signer has been revoked. Supply the Issuing CA key and passphrase and select **Generate and publish CRL**. This produced `2002`, retaining the revocation. [Root CRL maintenance](../README.md#revocation) is offline only.
+Refresh before expiry even when no other signer has been revoked. Supply the Issuing CA key and passphrase and select **Generate local CRL**. This produced `2002`, retaining the revocation. Use the new fingerprint for this release. [Root CRL maintenance](../README.md#revocation) is offline only.
 
 ![Refresh confirmation showing the next Issuing CA CRL number 2002](screenshots/16-crl-refresh-result.png)
 
@@ -86,13 +90,15 @@ Choose **Inspect** on `2002`. Compare the fingerprint, issuer and validity. Auth
 
 ## Publish and verify
 
-**Publication** compares local files with administrative state. If behind, select **Rebuild public files from state** and check again. **Current** means the local copy matches; it does not verify remote availability.
+**Publication** compares local files with administrative state. If a local build failed after revocation, keep the saved state, resolve the error and select **Rebuild local files from state**. Do not revoke again. **Local files current** does not establish remote delivery. Each configured host shows **Unknown** delivery and **Unverified** status because the app does not contact it.
 
-![Local publication and state both at revision 6](screenshots/17-publication.png)
+The **Expected CRLs from local state** table gives the number, next update and SHA-256 fingerprint of each signed CRL, even if the local public directory is out of date.
 
-Use **Maintenance → Download public bundle**. Deploy the extracted public files at the web root of each configured host. Check the landing page, certificate links and current CRLs at each location.
+![Earlier publication view with the local files and state both at revision 6](screenshots/17-publication.png)
 
-**The next screenshot is not part of the administration app.** It shows what recipients see when they open your public PKI URL after you publish the files. This example has two hosts.
+Use **Maintenance → Download public bundle**. After authorized publication at each web root, independently retrieve the served files from each host. Compare the checksums and CRL fingerprint with the intended release, not just with another mirror. Check the CRL signature, validity, number and revoked serials. Record each host's result separately.
+
+**The next screenshot is not part of the administration app.** It shows what recipients see when they open your public PKI URL after you publish the files. This example has two hosts. The current footer lists configured hosts without claiming the mirrors match.
 
 Recipients can download the Root CA certificate from this page, verify its SHA-256 fingerprint through an independent channel, then import it into Adobe Acrobat and [trust it for document signatures](https://helpx.adobe.com/acrobat/desktop/e-sign-documents/manage-digital-signatures/set-certificate-trust.html). Opening the publication URL alone does not establish trust.
 
@@ -121,6 +127,8 @@ Under **Import Full Maintenance Status Bundle**, choose the private ZIP, acknowl
 ![Eligible archive preview before the separate Confirm maintenance import action](screenshots/20-maintenance-preview.png)
 
 Stop at **Confirm maintenance import** for this demo. No import or reset was performed. Rehearse restoration only on another disposable store. Read the [recovery prerequisites](../README.md#maintenance-bundles) and [disaster recovery guide](disaster-recovery.md) first.
+
+If you see **Import recovery required**, stop. Preserve both directories, including hidden backup entries, and follow the [rollout and rollback guide](rollout-rollback.md). Do not reset or retry.
 
 ## Test and troubleshoot
 

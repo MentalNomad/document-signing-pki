@@ -1,10 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Revoke signer certificates</h1><p>CA certificates cannot be revoked through this workflow.</p>
+<p><strong>Key compromise</strong> includes all unrevoked signer certificates that share a selected key, even across renewals. Other reasons affect only the selected serials.</p>
+{% for cert in signers if cert.compromised_key and not cert.revoked_at %}<div class="alert danger">Serial <code>{{ cert.serial_hex }}</code> shares a compromised key but is not revoked. Review it for key compromise.</div>{% endfor %}
 <form method="post" action="/revoke/review">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="table-wrap"><table><thead><tr><th>Select</th><th>Name</th><th>Role</th><th>Serial</th><th>Status</th></tr></thead><tbody>{% for cert in signers %}<tr><td>{% if cert.status != 'revoked' %}<input type="checkbox" name="certificate_id" value="{{ cert.id }}" aria-label="Select {{ cert.common_name }}">{% endif %}</td><td>{{ cert.common_name }}</td><td>{{ cert.signer_role }}</td><td><code>{{ cert.serial_hex }}</code></td><td>{{ cert.status }}</td></tr>{% else %}<tr><td colspan="5">No signer certificates.</td></tr>{% endfor %}</tbody></table></div>
-  <label>Revocation reason <select name="reason" required>{% for value,label in [('keyCompromise','Key compromise'),('affiliationChanged','Affiliation changed'),('superseded','Superseded'),('cessationOfOperation','Cessation of operation'),('certificateHold','Certificate hold'),('privilegeWithdrawn','Privilege withdrawn'),('unspecified','Unspecified')] %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label>
+  <label>Revocation reason <select name="reason" required><option value="">Choose a reason</option>{% for value,label in [('keyCompromise','Key compromise'),('affiliationChanged','Affiliation changed'),('superseded','Superseded'),('cessationOfOperation','Cessation of operation'),('certificateHold','Certificate hold'),('privilegeWithdrawn','Privilege withdrawn'),('unspecified','Unspecified')] %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label>
   <button class="danger-button" type="submit">Review revocation</button>
 </form>
 {% endblock %}

@@ -10,6 +10,8 @@ import shutil
 import stat
 import uuid
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +33,7 @@ from app.crypto import (
     certificate_record,
     certificate_signature_valid,
     colon_hex,
+    compromised_signers,
     create_crl,
     crl_signature_valid,
     generate_initial_pki,
@@ -38,11 +41,18 @@ from app.crypto import (
     load_rsa_private_key,
     private_key_matches_certificate,
     require_matching_private_key,
+    revocation_reason,
+    sharing_signer_keys,
     slugify_role,
     utc_now,
     wipe,
 )
-from app.publication import PublicationBuilder, derived_status, expected_status_json
+from app.publication import (
+    TRANSACTION_BACKUP_PREFIX,
+    PublicationBuilder,
+    derived_status,
+    expected_status_json,
+)
 from app.state import (
     StateError,
     StateStore,
@@ -58,7 +68,10 @@ from app.state import (
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
 MAX_EXPANDED_BUNDLE_BYTES = 64 * 1024 * 1024
 MAX_BUNDLE_FILES = 4096
-TRANSACTION_BACKUP_PREFIX = ".maintenance-backup-"
+RECOVERY_REQUIRED = (
+    "Import recovery required. Stop writes and publication; preserve both directories, "
+    "including .maintenance-backup-* entries, for operator review before retrying."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +157,28 @@ class PKIService:
     def initialized(self) -> bool:
         return self.store.exists
 
+    def require_settled_store(self) -> None:
+        # Check both mounts before changing either. An interrupted transaction
+        # can leave the only valid copy of some files in a backup directory.
+        for root in (self.settings.state_dir, self.settings.public_dir):
+            try:
+                if any(p.name.startswith(TRANSACTION_BACKUP_PREFIX) for p in root.iterdir()):
+                    raise OperationError(RECOVERY_REQUIRED)
+            except OSError as exc:
+                # A new store may not have a publication directory yet.
+                if root == self.settings.public_dir and isinstance(exc, FileNotFoundError):
+                    continue
+                raise OperationError(
+                    "Could not check for pending import recovery. Confirm both directories "
+                    "are mounted and readable before retrying."
+                ) from exc
+
+    @contextmanager
+    def _mutation_lock(self) -> Iterator[None]:
+        with self.store.operation_lock():
+            self.require_settled_store()
+            yield
+
     def setup(
         self,
         request: SetupRequest,
@@ -161,7 +196,7 @@ class PKIService:
         generated = None
         operation_log: list[OperationLogEntry] = []
         try:
-            with self.store.operation_lock():
+            with self._mutation_lock():
                 _log(
                     operation_log,
                     f"state.lock({self.settings.state_dir / '.operation.lock'})",
@@ -289,7 +324,7 @@ class PKIService:
         committed = False
         operation_log: list[OperationLogEntry] = []
         try:
-            with self.store.operation_lock():
+            with self._mutation_lock():
                 _log(
                     operation_log,
                     f"state.lock({self.settings.state_dir / '.operation.lock'})",
@@ -329,27 +364,15 @@ class PKIService:
                     prior = self._certificate_by_id(state, request.supersedes_id)
                     if prior["role"] != "signer":
                         raise OperationError("renewal source must be a signer certificate")
-                    prior_revocation = next(
-                        (
-                            item
-                            for item in state["revocations"]
-                            if item["certificate_id"] == request.supersedes_id
-                        ),
-                        None,
-                    )
-                    if (
-                        prior_revocation is not None
-                        and prior_revocation["reason"] == "keyCompromise"
-                        and existing_key is not None
-                    ):
-                        raise OperationError(
-                            "a signer key marked compromised cannot be reused for renewal"
-                        )
                     if existing_key is not None and not private_key_matches_certificate(
                         existing_key, certificate_from_record(prior)
                     ):
                         raise OperationError(
                             "reused signer key does not match the renewal source certificate"
+                        )
+                    if existing_key is not None and prior["id"] in compromised_signers(state):
+                        raise OperationError(
+                            "a signer key marked compromised cannot be reused for renewal"
                         )
 
                 ca_state = state["ca_state"]["issuing_ca"]
@@ -444,6 +467,30 @@ class PKIService:
             wipe(request.existing_signer_key_pem)
             wipe(request.existing_signer_key_passphrase)
 
+    def review_revocation(self, certificate_ids: list[int], reason: str) -> list[dict[str, Any]]:
+        return self._revocation_selection(self.store.load(), certificate_ids, reason)
+
+    def _revocation_selection(
+        self, state: dict[str, Any], certificate_ids: list[int], reason: str
+    ) -> list[dict[str, Any]]:
+        if not certificate_ids:
+            raise OperationError("select at least one signer certificate")
+        try:
+            revocation_reason(reason)
+        except CryptoOperationError as exc:
+            raise OperationError(str(exc)) from exc
+        ids = dict.fromkeys(int(value) for value in certificate_ids)
+        selected = [self._certificate_by_id(state, value) for value in ids]
+        if any(item["role"] != "signer" for item in selected):
+            raise OperationError("the normal workflow can revoke signer certificates only")
+        already = {item["certificate_id"] for item in state["revocations"]}
+        if already.intersection(ids):
+            raise OperationError("one or more selected certificates are already revoked")
+        if reason == "keyCompromise":
+            affected = sharing_signer_keys(state, set(ids)) - already - ids.keys()
+            selected.extend(row for row in state["certificates"] if row["id"] in affected)
+        return selected
+
     def revoke_signers(
         self,
         certificate_ids: list[int],
@@ -452,24 +499,19 @@ class PKIService:
         issuing_key_pem: bytearray,
         issuing_key_passphrase: bytearray | None,
         actor: str = "local-admin",
+        require_exact_selection: bool = False,
     ) -> RevocationResult:
-        if not certificate_ids:
-            raise OperationError("select at least one signer certificate")
-        ids = tuple(dict.fromkeys(int(value) for value in certificate_ids))
         try:
-            with self.store.operation_lock():
+            with self._mutation_lock():
                 state = self.store.load()
+                selected = self._revocation_selection(state, certificate_ids, reason)
+                ids = tuple(item["id"] for item in selected)
+                if require_exact_selection and set(ids) != set(certificate_ids):
+                    raise OperationError("affected certificates changed; review revocation again")
                 issuing_row = self._one_role(state, "issuing_ca")
                 issuing_cert = certificate_from_record(issuing_row)
                 issuing_key = load_rsa_private_key(issuing_key_pem, issuing_key_passphrase)
                 require_matching_private_key(issuing_key, issuing_cert)
-                selected = [self._certificate_by_id(state, value) for value in ids]
-                if any(item["role"] != "signer" for item in selected):
-                    raise OperationError("the normal workflow can revoke signer certificates only")
-                already = {item["certificate_id"] for item in state["revocations"]}
-                if any(value in already for value in ids):
-                    raise OperationError("one or more selected certificates are already revoked")
-
                 now = utc_now()
                 ca_state = state["ca_state"]["issuing_ca"]
                 crl_number = int(ca_state["next_crl_number"])
@@ -535,7 +577,7 @@ class PKIService:
         actor: str = "local-admin",
     ) -> RevocationResult:
         try:
-            with self.store.operation_lock():
+            with self._mutation_lock():
                 state = self.store.load()
                 issuing_row = self._one_role(state, "issuing_ca")
                 issuing_cert = certificate_from_record(issuing_row)
@@ -578,7 +620,7 @@ class PKIService:
         actor: str = "local-admin",
     ) -> RevocationResult:
         try:
-            with self.store.operation_lock():
+            with self._mutation_lock():
                 state = self.store.load()
                 root_row = self._one_role(state, "root_ca")
                 root_cert = certificate_from_record(root_row)
@@ -633,9 +675,11 @@ class PKIService:
     ) -> list[dict[str, Any]]:
         state = self.store.load()
         revocations = {item["certificate_id"]: item for item in state["revocations"]}
+        compromised = compromised_signers(state)
         rows = []
         for source in state["certificates"]:
             row = dict(source)
+            row["compromised_key"] = row["id"] in compromised
             revocation = revocations.get(row["id"])
             row["revoked_at"] = revocation["revoked_at"] if revocation else None
             row["revocation_reason"] = revocation["reason"] if revocation else None
@@ -677,6 +721,7 @@ class PKIService:
         now = utc_now()
         within_validity = certificate.not_valid_before_utc <= now <= certificate.not_valid_after_utc
         revoked = any(item["certificate_id"] == certificate_id for item in state["revocations"])
+        details["compromised_key"] = certificate_id in compromised_signers(state)
         if row["role"] == "root_ca":
             chain_valid = certificate_signature_valid(certificate, certificate) and within_validity
             command = "openssl verify -CAfile ca/root-ca.pem ca/root-ca.pem"
@@ -699,6 +744,7 @@ class PKIService:
                 and issuing.not_valid_before_utc <= now <= issuing.not_valid_after_utc
                 and root.not_valid_before_utc <= now <= root.not_valid_after_utc
                 and not revoked
+                and not details["compromised_key"]
             )
             command = (
                 "openssl verify -CAfile ca/root-ca.pem "
@@ -713,7 +759,7 @@ class PKIService:
         return details
 
     def rebuild_publication(self, *, actor: str = "local-admin") -> None:
-        with self.store.operation_lock():
+        with self._mutation_lock():
             state = self.store.load()
             self._rebuild_publication_locked(state, actor=actor)
 
@@ -725,24 +771,58 @@ class PKIService:
         return self.store.audit_health(state["revision"])
 
     def publication_status(self) -> dict[str, Any]:
+        """Compare local artifacts with state. No network or delivery evidence is consulted."""
+        self.require_settled_store()
         state = self.store.load()
-        files = _read_public_directory(self.settings.public_dir)
-        problem = "public publication is missing" if not files else None
+        files = {}
         try:
+            files = _read_public_directory(self.settings.public_dir)
+            problem = "local public files are missing" if not files else None
             if files:
                 _assert_publication_matches_state(files, state)
+                _verify_public_checksums(files)
+        except OSError:
+            problem = "local public files could not be read"
         except OperationError as exc:
             problem = str(exc)
+        local_current = state["revision"] == state["publication_revision"] and problem is None
+        hosts = self._identity_from_state(state).publication_hosts
+        expected_crls = []
+        for role, filename in (
+            ("root_ca", "crl/root-ca.crl"),
+            ("issuing_ca", "crl/document-signing-ca.crl"),
+        ):
+            issuer_id = self._one_role(state, role)["id"]
+            latest = max(
+                (crl for crl in state["crls"] if crl["issuer_certificate_id"] == issuer_id),
+                key=lambda crl: crl["crl_number"],
+            )
+            der = base64.b64decode(latest["crl_der_b64"], validate=True)
+            expected_crls.append(
+                {
+                    "filename": filename,
+                    "number": latest["crl_number"],
+                    "next_update": latest["next_update"],
+                    "sha256": colon_hex(hashlib.sha256(der).digest()),
+                }
+            )
         return {
             "state_revision": state["revision"],
             "publication_revision": state["publication_revision"],
-            "current": state["revision"] == state["publication_revision"] and problem is None,
+            "current": local_current,  # Compatibility: this has always been local only.
+            "local_current": local_current,
+            "expected_crls": expected_crls,
+            "remote_hosts": [
+                {"host": host, "delivery": "unknown", "verification": "unverified"}
+                for host in hosts
+            ],
             "content_sha256": _publication_checkpoint(files) if files else None,
             "problem": problem,
             "public_dir": str(self.settings.public_dir),
         }
 
     def maintenance_status(self) -> dict[str, Any]:
+        self.require_settled_store()
         return {
             "initialized": self.initialized,
             "state_dir": str(self.settings.state_dir),
@@ -750,7 +830,7 @@ class PKIService:
         }
 
     def export_state_checkpoint(self, *, actor: str = "local-admin") -> bytes:
-        with self.store.operation_lock():
+        with self._mutation_lock():
             state = self.store.save(self.store.load())
             self.store.append_audit(
                 operation="state_checkpoint_exported",
@@ -780,9 +860,9 @@ class PKIService:
             ).encode("utf-8")
 
     def export_public_bundle(self, *, actor: str = "local-admin") -> bytes:
-        if not self.initialized:
-            raise OperationError("PKI store has not been initialized")
-        with self.store.operation_lock():
+        with self._mutation_lock():
+            if not self.initialized:
+                raise OperationError("PKI store has not been initialized")
             state = self.store.load()
             self._rebuild_publication_locked(state, actor=actor)
             state = self.store.load()
@@ -801,7 +881,7 @@ class PKIService:
 
     def export_maintenance_bundle(self, *, actor: str = "local-admin") -> bytes:
         secret = self._bundle_integrity_secret()
-        with self.store.operation_lock():
+        with self._mutation_lock():
             state = self.store.save(self.store.load())
             self.store.append_audit(
                 operation="maintenance_bundle_exported",
@@ -842,7 +922,7 @@ class PKIService:
     ) -> ImportResult:
         files = _read_zip(bundle)
         _verify_public_bundle(files)
-        with self.store.operation_lock():
+        with self._mutation_lock():
             if self.initialized:
                 state = self.store.load()
                 _assert_publication_matches_state(files, state)
@@ -854,27 +934,20 @@ class PKIService:
                 raise OperationError(
                     "public directory is not empty; explicit replacement is required"
                 )
-            backup = _backup_directory(self.settings.public_dir)
-            try:
+            with _import_backups((self.settings.public_dir, set())) as backups:
                 _replace_directory(
                     self.settings.public_dir,
                     files,
                     skip_names={"manifest.json"},
-                    preserve_names={backup.name},
+                    preserve_names={backups[self.settings.public_dir].name},
                 )
-            except Exception:
-                _restore_backup(self.settings.public_dir, backup)
-                raise
-            finally:
-                if backup.exists():
-                    shutil.rmtree(backup)
-            if self.initialized:
-                self.store.append_audit(
-                    operation="publication_bundle_imported",
-                    result="success",
-                    revision=state["revision"],
-                    actor=actor,
-                )
+                if self.initialized:
+                    self.store.append_audit(
+                        operation="publication_bundle_imported",
+                        result="success",
+                        revision=state["revision"],
+                        actor=actor,
+                    )
         return ImportResult(
             "Publication bundle imported",
             f"Imported {len(files)} public files into {self.settings.public_dir}.",
@@ -893,7 +966,7 @@ class PKIService:
         ):
             raise OperationError("uploaded bundle changed after its preview")
         files, state, audit = self._read_maintenance_bundle(bundle)
-        with self.store.operation_lock():
+        with self._mutation_lock():
             if self.initialized:
                 current = self.store.load()
                 _assert_maintenance_descendant(current, state)
@@ -901,14 +974,10 @@ class PKIService:
                 self._assert_recovery_anchor(state)
             if self.initialized and not replace_existing:
                 raise OperationError("local state already exists; explicit replacement is required")
-            state_backup: Path | None = None
-            public_backup: Path | None = None
-            try:
-                state_backup = _backup_directory(
-                    self.settings.state_dir,
-                    preserve_names={self.store.lock_path.name},
-                )
-                public_backup = _backup_directory(self.settings.public_dir)
+            with _import_backups(
+                (self.settings.state_dir, {self.store.lock_path.name}),
+                (self.settings.public_dir, set()),
+            ):
                 state = self.store.save(state, allow_restore=True)
                 if audit is not None:
                     _atomic_private_write(self.store.audit_path, audit)
@@ -921,22 +990,6 @@ class PKIService:
                     revision=state["revision"],
                     actor=actor,
                 )
-            except Exception:
-                try:
-                    if public_backup is not None:
-                        _restore_backup(self.settings.public_dir, public_backup)
-                finally:
-                    if state_backup is not None:
-                        _restore_backup(
-                            self.settings.state_dir,
-                            state_backup,
-                            preserve_names={self.store.lock_path.name},
-                        )
-                raise
-            finally:
-                for backup in (state_backup, public_backup):
-                    if backup is not None and backup.exists():
-                        shutil.rmtree(backup)
         return ImportResult(
             "Maintenance status imported",
             f"Imported state revision {state['revision']} and rebuilt public files.",
@@ -947,8 +1000,10 @@ class PKIService:
     ) -> dict[str, Any]:
         files, state, _audit = self._read_maintenance_bundle(bundle)
         with self.store.operation_lock():
-            current = self.store.load() if self.initialized else None
+            current = None
             try:
+                self.require_settled_store()
+                current = self.store.load() if self.initialized else None
                 if current is not None:
                     _assert_maintenance_descendant(current, state)
                 else:
@@ -1050,7 +1105,7 @@ class PKIService:
             raise OperationError("local reset is disabled by configuration")
         if confirmation != "DELETE LOCAL PKI STATE":
             raise OperationError("reset confirmation phrase did not match")
-        with self.store.operation_lock():
+        with self._mutation_lock():
             _clear_directory(self.settings.state_dir, preserve_names={self.store.lock_path.name})
             _clear_directory(self.settings.public_dir)
         return ImportResult(
@@ -1107,7 +1162,10 @@ class PKIService:
             state["publication_revision"] = state["revision"]
             self.store.save(state)
         except Exception as exc:
-            warnings.append(f"Public artifacts need an operator rebuild: {type(exc).__name__}")
+            warnings.append(
+                f"Local public files need an operator rebuild: {type(exc).__name__}. "
+                "Do not distribute them until the rebuild succeeds."
+            )
         return warnings
 
     def _create_current_issuing_crl(
@@ -1486,6 +1544,37 @@ def _json_file(files: dict[str, bytes], name: str) -> dict[str, Any]:
     return parsed
 
 
+def _verify_public_checksums(files: dict[str, bytes]) -> None:
+    try:
+        checksum_lines = files["SHA256SUMS"].decode("ascii").splitlines()
+    except UnicodeDecodeError as exc:
+        raise OperationError("SHA256SUMS must be ASCII text") from exc
+    checksummed: set[str] = set()
+    for line in checksum_lines:
+        if not line.strip():
+            continue
+        try:
+            expected, relative = line.split(maxsplit=1)
+        except ValueError as exc:
+            raise OperationError("SHA256SUMS contains a malformed line") from exc
+        relative = relative.removeprefix("./")
+        if relative in checksummed or relative in {"SHA256SUMS", "manifest.json"}:
+            raise OperationError("SHA256SUMS contains a duplicate or forbidden entry")
+        if len(expected) != 64 or any(
+            character not in "0123456789abcdef" for character in expected
+        ):
+            raise OperationError("SHA256SUMS contains an invalid SHA-256 digest")
+        actual = files.get(relative)
+        if actual is None:
+            raise OperationError(f"SHA256SUMS refers to missing file: {relative}")
+        if hashlib.sha256(actual).hexdigest() != expected:
+            raise OperationError(f"checksum mismatch for {relative}")
+        checksummed.add(relative)
+    expected_files = set(files) - {"manifest.json", "SHA256SUMS"}
+    if checksummed != expected_files:
+        raise OperationError("SHA256SUMS must cover every public file exactly once")
+
+
 def _verify_public_bundle(files: dict[str, bytes]) -> None:
     manifest = _json_file(files, "manifest.json")
     if manifest.get("bundle_type") != "corpsec-pki-public-publication":
@@ -1525,34 +1614,7 @@ def _verify_public_bundle(files: dict[str, bytes]) -> None:
         if path.parent.as_posix() == "certs" and path.suffix in {".cer", ".pem"} and path.stem:
             continue
         raise OperationError(f"public bundle contains an unsupported file: {name}")
-    try:
-        checksum_lines = files["SHA256SUMS"].decode("ascii").splitlines()
-    except UnicodeDecodeError as exc:
-        raise OperationError("SHA256SUMS must be ASCII text") from exc
-    checksummed: set[str] = set()
-    for line in checksum_lines:
-        if not line.strip():
-            continue
-        try:
-            expected, relative = line.split(maxsplit=1)
-        except ValueError as exc:
-            raise OperationError("SHA256SUMS contains a malformed line") from exc
-        relative = relative.removeprefix("./")
-        if relative in checksummed or relative in {"SHA256SUMS", "manifest.json"}:
-            raise OperationError("SHA256SUMS contains a duplicate or forbidden entry")
-        if len(expected) != 64 or any(
-            character not in "0123456789abcdef" for character in expected
-        ):
-            raise OperationError("SHA256SUMS contains an invalid SHA-256 digest")
-        actual = files.get(relative)
-        if actual is None:
-            raise OperationError(f"SHA256SUMS refers to missing file: {relative}")
-        if hashlib.sha256(actual).hexdigest() != expected:
-            raise OperationError(f"checksum mismatch for {relative}")
-        checksummed.add(relative)
-    expected_files = set(files) - {"manifest.json", "SHA256SUMS"}
-    if checksummed != expected_files:
-        raise OperationError("SHA256SUMS must cover every public file exactly once")
+    _verify_public_checksums(files)
     try:
         root = x509.load_der_x509_certificate(files["ca/root-ca.cer"])
         issuing = x509.load_der_x509_certificate(files["ca/document-signing-ca.cer"])
@@ -1706,6 +1768,40 @@ def _replace_directory(
         target.chmod(0o644)
 
 
+@contextmanager
+def _import_backups(*roots: tuple[Path, set[str]]) -> Iterator[dict[Path, Path]]:
+    """Keep complete originals until every participating mount has recovered."""
+    backups: dict[Path, Path] = {}
+    try:
+        for root, preserved in roots:
+            backups[root] = _backup_directory(root, preserve_names=preserved)
+        yield backups
+    except Exception:
+        failed = None
+        for root, preserved in reversed(roots):
+            if root not in backups:
+                continue
+            try:
+                _restore_backup(root, backups[root], preserve_names=preserved)
+            except Exception as exc:
+                # A broken publication mount must not prevent private state recovery.
+                failed = exc
+        if failed is not None:
+            raise OperationError(RECOVERY_REQUIRED) from failed
+        _discard_backups(backups)
+        raise
+    else:
+        _discard_backups(backups)
+
+
+def _discard_backups(backups: dict[Path, Path]) -> None:
+    try:
+        for backup in backups.values():
+            shutil.rmtree(backup)
+    except OSError as exc:
+        raise OperationError(RECOVERY_REQUIRED) from exc
+
+
 def _backup_directory(root: Path, *, preserve_names: set[str] | None = None) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     preserved = preserve_names or set()
@@ -1717,23 +1813,27 @@ def _backup_directory(root: Path, *, preserve_names: set[str] | None = None) -> 
                 continue
             path.replace(backup / path.name)
     except Exception:
-        for path in list(backup.iterdir()):
-            path.replace(root / path.name)
-        backup.rmdir()
+        # The root still holds unmoved originals. Never clear it on this path.
+        try:
+            for path in list(backup.iterdir()):
+                path.replace(root / path.name)
+            backup.rmdir()
+        except Exception as exc:
+            raise OperationError(RECOVERY_REQUIRED) from exc
         raise
     return backup
 
 
 def _restore_backup(root: Path, backup: Path, *, preserve_names: set[str] | None = None) -> None:
     preserved = (preserve_names or set()) | {backup.name}
+    originals = list(backup.iterdir())
     _clear_directory(root, preserve_names=preserved)
-    if backup.exists():
-        for path in list(backup.iterdir()):
-            if path.name in (preserve_names or set()):
-                continue
-            destination = root / path.name
-            path.replace(destination)
-        backup.rmdir()
+    for path in originals:
+        destination = root / path.name
+        if not path.is_symlink() and path.is_dir():
+            shutil.copytree(path, destination, symlinks=True)
+        else:
+            shutil.copy2(path, destination, follow_symlinks=False)
 
 
 def _clear_directory(root: Path, *, preserve_names: set[str] | None = None) -> None:

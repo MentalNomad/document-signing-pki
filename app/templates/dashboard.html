@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-heading"><div><h1>Dashboard</h1><p>Current certificate and publication state.</p></div><a class="button" href="/issue">Issue certificate</a></div>
+<div class="page-heading"><div><h1>Dashboard</h1><p>Local certificate and publication state.</p></div><a class="button" href="/issue">Issue certificate</a></div>
+{% if counts['compromised key'] %}<div class="alert danger">{{ counts['compromised key'] }} unrevoked credential(s) share a compromised key. Do not use them. <a href="/revoke">Review affected serials</a>.</div>{% endif %}
 <div class="metrics">
   <article><strong>{{ counts['valid'] }}</strong><span>Valid</span></article>
   <article><strong>{{ counts['expiring soon'] }}</strong><span>Expiring soon</span></article>
   <article><strong>{{ counts['expired'] }}</strong><span>Expired</span></article>
   <article><strong>{{ counts['revoked'] }}</strong><span>Revoked</span></article>
 </div>
-{% if not publication.current %}<div class="alert danger">Public files are behind state revision {{ publication.state_revision }}. <a href="/publication">Rebuild publication</a>.</div>{% endif %}
+{% if not publication.local_current %}<div class="alert danger">Local public files need attention at state revision {{ publication.state_revision }}. <a href="/publication">Check and rebuild local files</a> before distribution.</div>{% endif %}
+<p>Remote publication is unverified. <a href="/publication">Review publication by host</a>.</p>
 {% if not audit_status.healthy %}<div class="alert warning">Audit continuity needs review{% if audit_status.missing_revisions %}: missing revision(s) {{ audit_status.missing_revisions|join(', ') }}{% endif %}{% if audit_status.out_of_order %}; events are out of order{% endif %}{% if audit_status.malformed_lines %}; malformed line(s) {{ audit_status.malformed_lines }}{% endif %}.</div>{% endif %}
 <section>
   <div class="section-heading"><h2>Certificates</h2><a href="/certificates">View all</a></div>

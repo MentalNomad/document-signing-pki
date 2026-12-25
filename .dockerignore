@@ -15,6 +15,7 @@ test-runtime
 docker-compose.test-lan.yml
 security_check.md
 release-material
+**/.maintenance-backup-*
 **/corpsec-pki-*.zip
 **/document-signing-pki-*.zip
 document-signing-pki-state-checkpoint.json

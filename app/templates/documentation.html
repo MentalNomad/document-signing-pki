@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Documentation</h1><p>The repository includes operational and security guidance:</p>
+<p>For an existing PKI, read <code>docs/rollout-rollback.md</code> before an upgrade or interrupted-import recovery. See <code>docs/usage-guide.md</code> for the illustrated walkthrough.</p>
 <ul><li><code>README.md</code></li><li><code>THREAT_MODEL.md</code></li><li><code>SECURITY.md</code></li><li><code>docs/deployment.md</code></li><li><code>docs/disaster-recovery.md</code></li><li><code>docs/libreoffice-signing.md</code></li><li><code>docs/emergency-ca-replacement.md</code></li><li><code>docs/state-schema.md</code></li><li><code>docs/security-review.md</code></li></ul>
 <div class="alert warning">A private organizational CA is not automatically trusted by banks, regulators, courts, or PDF software. Confirm recipient requirements independently.</div>
 {% endblock %}

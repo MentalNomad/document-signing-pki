@@ -62,12 +62,20 @@ def main() -> None:
             create_demo(arguments.output, fast=arguments.fast)
         elif arguments.command == "verify-store":
             service = PKIService(Settings.from_env())
+            service.require_settled_store()
             state = service.store.load()
             print(f"state revision {state['revision']} is valid")
+            for row in service.inventory():
+                if row["compromised_key"] and not row["revoked_at"]:
+                    print(
+                        f"warning: serial {row['serial_hex']} shares a compromised key "
+                        "but is not revoked; review before use",
+                        file=sys.stderr,
+                    )
         elif arguments.command == "rebuild-publication":
             service = PKIService(Settings.from_env())
             service.rebuild_publication()
-            print("public artifacts rebuilt")
+            print("Local public files rebuilt. Remote publication is unverified.")
         elif arguments.command == "refresh-root-crl":
             if not arguments.offline:
                 raise ValueError("--offline acknowledgement is required")
@@ -88,7 +96,11 @@ def main() -> None:
                     root_key_pem=root_key,
                     root_key_passphrase=passphrase,
                 )
-                print(f"Root CRL {result.crl_number:X} generated and published")
+                print(f"Root CRL {result.crl_number:X} saved in local state.")
+                print(f"Expected CRL SHA-256: {result.crl_fingerprint}")
+                for warning in result.warnings:
+                    print(f"warning: {warning}", file=sys.stderr)
+                print("Remote publication is unverified. Verify each host independently.")
             finally:
                 wipe(root_key)
                 wipe(passphrase)
