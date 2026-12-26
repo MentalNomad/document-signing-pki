@@ -79,7 +79,7 @@ def test_initial_profiles_and_publication(initialized_service):
     assert service.settings.public_dir.joinpath("crl/document-signing-ca.crl").is_file()
     public_index = service.settings.public_dir.joinpath("index.html").read_text()
     assert (
-        "Published identically at <code>pki.example.test</code> and "
+        "Configured publication hosts: <code>pki.example.test</code> and "
         "<code>pki-backup.example.test</code>." in public_index
     )
     assert service.publication_status()["current"] is True
@@ -522,6 +522,6 @@ def test_single_publication_host(initialized_service):
         policies = ext.get_extension_for_class(x509.CertificatePolicies).value
         assert policies[0].policy_qualifiers == [f"{base}/policy/cps.html"]
     index = service.settings.public_dir.joinpath("index.html").read_text()
-    assert "Published at <code>pki.example.test</code>." in index
+    assert "Configured publication host: <code>pki.example.test</code>." in index
     assert "Published identically" not in index
     assert restarted.publication_status()["current"]

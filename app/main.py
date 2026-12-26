@@ -227,12 +227,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
         require_admin(request, settings)
+        service.require_settled_store()
         if not service.initialized:
             return RedirectResponse("/setup", status_code=303)
         inventory = service.inventory()
         counts = {
             name: sum(item["status"] == name for item in inventory)
-            for name in ("valid", "expiring soon", "expired", "revoked", "malformed/unknown")
+            for name in (
+                "valid",
+                "expiring soon",
+                "expired",
+                "revoked",
+                "malformed/unknown",
+                "compromised key",
+            )
         }
         return _render(
             request,
@@ -252,6 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request, q: str = "", status: str = "", order: str = "not_after"
     ):
         require_admin(request, settings)
+        _require_initialized(service)
         return _render(
             request,
             settings,
@@ -267,6 +276,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/certificates/{certificate_id}", response_class=HTMLResponse)
     async def certificate_detail(request: Request, certificate_id: int):
         require_admin(request, settings)
+        _require_initialized(service)
         return _render(
             request,
             settings,
@@ -318,6 +328,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/certificates/{certificate_id}/renew", response_class=HTMLResponse)
     async def renew_page(request: Request, certificate_id: int):
         require_admin(request, settings)
+        _require_initialized(service)
         record = next(
             (item for item in service.inventory() if item["id"] == certificate_id),
             None,
@@ -352,6 +363,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/revoke", response_class=HTMLResponse)
     async def revoke_page(request: Request):
         require_admin(request, settings)
+        _require_initialized(service)
         signers = [item for item in service.inventory() if item["role"] == "signer"]
         return _render(
             request,
@@ -365,13 +377,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.post("/revoke/review", response_class=HTMLResponse)
     async def revoke_review(request: Request):
         require_admin(request, settings)
+        _require_initialized(service)
         form = await request.form()
         verify_csrf(request, form)
         ids = _positive_integers(form.getlist("certificate_id"), "certificate selection")
         reason = _field(form, "reason", 64)
-        selected = [item for item in service.inventory() if item["id"] in ids]
-        if not ids or len(selected) != len(set(ids)):
-            raise OperationError("select one or more valid signer certificates")
+        selected = service.review_revocation(ids, reason)
         return _render(
             request,
             settings,
@@ -397,6 +408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         result = service.revoke_signers(
             certificate_ids,
             reason,
+            require_exact_selection=True,
             issuing_key_pem=issuing_key,
             issuing_key_passphrase=issuing_passphrase,
             actor=_actor(request),
@@ -406,15 +418,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings,
             service,
             "operation_result.html",
-            title="Certificates revoked",
-            heading="Revocation completed",
-            message=f"Published Issuing CA CRL {result.crl_number:X}.",
+            title="Revocation recorded locally",
+            heading="Revocation recorded locally",
+            message=f"Issuing CA CRL {result.crl_number:X} is saved in local state.",
+            crl_fingerprint=result.crl_fingerprint,
             warnings=result.warnings,
         )
 
     @application.get("/crls", response_class=HTMLResponse)
     async def crls_page(request: Request):
         require_admin(request, settings)
+        _require_initialized(service)
         state = service.store.load()
         return _render(
             request,
@@ -441,9 +455,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings,
             service,
             "operation_result.html",
-            title="CRL refreshed",
-            heading="Issuing CA CRL refreshed",
-            message=f"Published CRL {result.crl_number:X}.",
+            title="Issuing CA CRL generated locally",
+            heading="Issuing CA CRL generated locally",
+            message=f"Issuing CA CRL {result.crl_number:X} is saved in local state.",
+            crl_fingerprint=result.crl_fingerprint,
             warnings=result.warnings,
         )
 
@@ -451,6 +466,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def setup_page(request: Request):
         require_admin(request, settings)
         require_loopback_or_test_mode(request, settings)
+        service.require_settled_store()
         if service.initialized:
             raise OperationError("the PKI store is already initialized")
         return _render(
@@ -883,5 +899,6 @@ def _ca_key_inputs(form: Any) -> tuple[bytearray, bytearray | None]:
 
 
 def _require_initialized(service: PKIService) -> None:
+    service.require_settled_store()
     if not service.initialized:
         raise OperationError("initial PKI setup must be completed first")

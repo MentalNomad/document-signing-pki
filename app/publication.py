@@ -12,7 +12,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives import serialization
 
-from app.crypto import certificate_from_record
+from app.crypto import certificate_from_record, compromised_signers
 
 TRANSACTION_BACKUP_PREFIX = ".maintenance-backup-"
 
@@ -164,6 +164,8 @@ class PublicationBuilder:
 def derived_status(certificate: dict[str, Any], *, expiring_days: int = 60) -> str:
     if certificate.get("revoked_at"):
         return "revoked"
+    if certificate.get("compromised_key"):
+        return "compromised key"
     now = datetime.now(UTC)
     try:
         not_after = datetime.fromisoformat(certificate["not_after"])
@@ -183,9 +185,11 @@ def expected_status_json(state: dict[str, Any]) -> bytes:
 
 def _certificates_with_status(state: dict[str, Any]) -> list[dict[str, Any]]:
     revocations = {item["certificate_id"]: item for item in state["revocations"]}
+    compromised = compromised_signers(state)
     output = []
     for source in state["certificates"]:
         cert = dict(source)
+        cert["compromised_key"] = cert["id"] in compromised
         revocation = revocations.get(cert["id"])
         cert["revoked_at"] = revocation["revoked_at"] if revocation else None
         cert["revocation_reason"] = revocation["reason"] if revocation else None
@@ -269,9 +273,9 @@ def _index_html(config: dict[str, Any], certificates: list[dict[str, Any]]) -> s
     primary = html.escape(config["primary_host"])
     backup = html.escape(config["backup_host"])
     location = (
-        f"Published identically at <code>{primary}</code> and <code>{backup}</code>."
+        f"Configured publication hosts: <code>{primary}</code> and <code>{backup}</code>."
         if backup
-        else f"Published at <code>{primary}</code>."
+        else f"Configured publication host: <code>{primary}</code>."
     )
     signer_rows = []
     for cert in certificates:

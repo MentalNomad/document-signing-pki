@@ -9,7 +9,7 @@
     <td>{{ cert.signer_role or cert.role|replace('_', ' ') }}</td>
     <td>{{ cert.not_before[:10] }}<br>to {{ cert.not_after[:10] }}</td>
     <td>{{ cert.days_remaining }}</td>
-    <td><span class="status">{{ cert.status }}</span>{% if cert.revoked_at %}<br><small>{{ cert.revoked_at }} · {{ cert.revocation_reason }}</small>{% endif %}</td>
+    <td>{% if cert.compromised_key and not cert.revoked_at %}<strong class="bad">Shares a compromised key; not revoked.</strong> <a href="/revoke">Review</a>{% else %}<span class="status">{{ cert.status }}</span>{% endif %}{% if cert.revoked_at %}<br><small>{{ cert.revoked_at }} · {{ cert.revocation_reason }}</small>{% endif %}</td>
     <td class="actions"><a href="/certificates/{{ cert.id }}">Inspect</a>{% if cert.role == 'signer' %} · <a href="/certificates/{{ cert.id }}/renew">Renew</a>{% endif %}</td>
     <td class="identifier"><code>{{ cert.serial_hex }}</code></td>
     <td class="identifier"><code>{{ cert.fingerprint_sha256 }}</code><br><small>SKI: <code>{{ cert.subject_key_identifier }}</code></small></td>

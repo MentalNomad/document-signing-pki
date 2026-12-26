@@ -1,2 +1,15 @@
 {% extends "base.html" %}
-{% block content %}<h1>{{ heading }}</h1><p>{{ message }}</p>{% for warning in warnings %}<div class="alert warning">{{ warning }}</div>{% endfor %}<p><a class="button" href="{{ return_href or '/certificates' }}">{{ return_label or 'Return to certificates' }}</a></p>{% endblock %}
+{% block content %}
+<h1>{{ heading }}</h1>
+<p>{{ message }}</p>
+{% for warning in warnings %}<div class="alert warning">{{ warning }}</div>{% endfor %}
+{% if crl_fingerprint %}
+<dl class="summary"><dt>Expected CRL SHA-256</dt><dd><code>{{ crl_fingerprint }}</code></dd></dl>
+<div class="alert warning">
+  <strong>Remote publication is unverified.</strong> Recipients may still see an older CRL.
+  Check the <a href="/publication">local publication files</a> before distributing them.
+  Then independently verify the CRL on every configured host against the fingerprint above.
+</div>
+{% endif %}
+<p><a class="button" href="{{ return_href or '/certificates' }}">{{ return_label or 'Return to certificates' }}</a></p>
+{% endblock %}

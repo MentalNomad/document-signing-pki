@@ -62,12 +62,20 @@ def main() -> None:
             create_demo(arguments.output, fast=arguments.fast)
         elif arguments.command == "verify-store":
             service = PKIService(Settings.from_env())
+            service.require_settled_store()
             state = service.store.load()
             print(f"state revision {state['revision']} is valid")
+            for row in service.inventory():
+                if row["compromised_key"] and not row["revoked_at"]:
+                    print(
+                        f"warning: serial {row['serial_hex']} shares a compromised key "
+                        "but is not revoked; review before use",
+                        file=sys.stderr,
+                    )
         elif arguments.command == "rebuild-publication":
             service = PKIService(Settings.from_env())
             service.rebuild_publication()
-            print("public artifacts rebuilt")
+            print("Local public files rebuilt. Remote publication is unverified.")
         elif arguments.command == "refresh-root-crl":
             if not arguments.offline:
                 raise ValueError("--offline acknowledgement is required")
@@ -88,7 +96,11 @@ def main() -> None:
                     root_key_pem=root_key,
                     root_key_passphrase=passphrase,
                 )
-                print(f"Root CRL {result.crl_number:X} generated and published")
+                print(f"Root CRL {result.crl_number:X} saved in local state.")
+                print(f"Expected CRL SHA-256: {result.crl_fingerprint}")
+                for warning in result.warnings:
+                    print(f"warning: {warning}", file=sys.stderr)
+                print("Remote publication is unverified. Verify each host independently.")
             finally:
                 wipe(root_key)
                 wipe(passphrase)
@@ -131,7 +143,8 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
         ),
         root_key_size=2048 if fast else 4096,
         issuing_key_size=2048 if fast else 4096,
-        ceremony_time=utc_now() - timedelta(days=1095),
+        # Keep the demo Root CRL within its 180-day lifetime while showing expired signers.
+        ceremony_time=utc_now() - timedelta(days=90),
     )
     issued_ids: dict[str, int] = {}
     try:
@@ -141,15 +154,15 @@ def create_demo(output: Path, *, fast: bool = False) -> None:
                 "President",
                 "Demo President",
                 "president@example.test",
-                730,
-                utc_now() - timedelta(days=720),
+                60,
+                utc_now() - timedelta(days=50),
             ),
             (
                 "Treasurer",
                 "Demo Treasurer",
                 "treasurer@example.test",
                 30,
-                utc_now() - timedelta(days=400),
+                utc_now() - timedelta(days=40),
             ),
             ("Assistant Secretary", "Demo Revoked Signer", "revoked@example.test", 730, utc_now()),
         )

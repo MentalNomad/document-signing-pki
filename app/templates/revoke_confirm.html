@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Confirm revocation</h1><div class="alert danger">Revocation is persistent and will immediately create and publish a new CRL.</div>
+<h1>Confirm revocation</h1><div class="alert danger">Revocation is persistent. This generates a local CRL. You must distribute and verify it separately on every host.</div>
+{% if reason == 'keyCompromise' %}<p><strong>Key compromise:</strong> This list includes every unrevoked signer certificate sharing a selected key. Check all serials before confirming. These keys cannot be reused.</p>{% endif %}
 <ul>{% for cert in selected %}<li><strong>{{ cert.common_name }}</strong> — {{ cert.signer_role }}, serial <code>{{ cert.serial_hex }}</code></li>{% endfor %}</ul><p>Reason: <strong>{{ reason }}</strong></p>
 <form method="post" action="/revoke/execute" autocomplete="off" class="stacked-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="reason" value="{{ reason }}">{% for cert in selected %}<input type="hidden" name="certificate_id" value="{{ cert.id }}">{% endfor %}
   <label>Encrypted Issuing CA private key <textarea name="issuing_key" rows="8" required autocomplete="off" spellcheck="false"></textarea></label><label>Issuing CA key passphrase <input type="password" name="issuing_passphrase" autocomplete="new-password"></label>
   <label class="check"><input type="checkbox" name="confirmed" value="yes" required> I confirm the listed certificates and revocation reason.</label>
-  <button class="danger-button" type="submit">Revoke and publish CRL</button>
+  <button class="danger-button" type="submit">Revoke and generate local CRL</button>
 </form>
 {% endblock %}
 

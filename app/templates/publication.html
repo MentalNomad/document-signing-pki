@@ -1,8 +1,35 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Publication status</h1>
-<dl class="summary"><dt>State revision</dt><dd>{{ publication.state_revision }}</dd><dt>Published revision</dt><dd>{{ publication.publication_revision }}</dd><dt>Status</dt><dd>{% if publication.current %}<span class="good">Current</span>{% else %}<span class="bad">Rebuild required</span>{% endif %}</dd><dt>Public path</dt><dd><code>{{ publication.public_dir }}</code></dd></dl>
-<p>Copy the complete public directory unchanged to the primary host and any configured mirror. It never contains private keys or PKCS#12 files.</p>
-<form method="post" action="/publication/rebuild"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Rebuild public files from state</button></form>
+<h2>Local files</h2>
+<dl class="summary">
+  <dt>State revision</dt><dd>{{ publication.state_revision }}</dd>
+  <dt>Last local build revision</dt><dd>{{ publication.publication_revision }}</dd>
+  <dt>Local status</dt><dd>{% if publication.local_current %}<span class="good">Local files current</span>{% else %}<span class="bad">Rebuild required</span>{% endif %}</dd>
+  <dt>Local public directory</dt><dd><code>{{ publication.public_dir }}</code></dd>
+</dl>
+{% if not publication.local_current %}
+<div class="alert danger">Do not distribute these files. Check the local directory and rebuild from state before proceeding.</div>
+{% endif %}
+<form method="post" action="/publication/rebuild"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Rebuild local files from state</button></form>
+<h2>Expected CRLs from local state</h2>
+<p>Compare these values with independent downloads from each host. The list below is not a remote check.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>File</th><th>Number (hex)</th><th>Next update</th><th>SHA-256 fingerprint</th></tr></thead>
+  <tbody>{% for crl in publication.expected_crls %}
+    <tr><td><code>{{ crl.filename }}</code></td><td>{{ '%X'|format(crl.number) }}</td><td>{{ crl.next_update }}</td><td class="identifier"><code>{{ crl.sha256 }}</code></td></tr>
+  {% endfor %}</tbody>
+</table></div>
+<h2>Remote publication</h2>
+<p>This app does not upload files or check public hosts. A local rebuild cannot confirm what recipients see.</p>
+<table>
+  <thead><tr><th>Configured host</th><th>Delivery</th><th>Independent verification</th></tr></thead>
+  <tbody>{% for target in publication.remote_hosts %}
+    <tr><td><code>{{ target.host }}</code></td><td>{{ target.delivery|capitalize }}</td><td>{{ target.verification|capitalize }}</td></tr>
+  {% endfor %}</tbody>
+</table>
+{% if publication.local_current %}
+<p>Distribute the complete public files unchanged to each host. Independently compare the files served by each host with the local release, including CRL fingerprints and expiry dates. Record the result for each host separately.</p>
+{% endif %}
 {% endblock %}
 

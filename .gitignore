@@ -25,6 +25,7 @@ production-pki-public/
 docker-compose.test-lan.yml
 security_check.md
 release-material/
+.maintenance-backup-*/
 *.key
 *.key.pem
 *.p12

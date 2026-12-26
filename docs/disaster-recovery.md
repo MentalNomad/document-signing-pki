@@ -1,5 +1,7 @@
 # Backup and disaster recovery
 
+If an import or rollback was interrupted, **preserve both directories, including hidden backup entries**. Follow the [interrupted import procedure](rollout-rollback.md#interrupted-import-preserve-the-evidence) before any retry or restore.
+
 ## What to back up
 
 After every issuance, renewal, revocation, or CRL refresh, export and privately store a full maintenance status bundle. It contains:

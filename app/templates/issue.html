@@ -25,7 +25,9 @@
     <label class="check"><input type="checkbox" name="create_pkcs12" value="yes" data-reveal="pkcs12-options"> Create an encrypted PKCS#12/PFX for Windows and LibreOffice</label>
     <div id="pkcs12-options" class="conditional"><label>PKCS#12 password <input type="password" name="pkcs12_passphrase" minlength="12" autocomplete="new-password"></label></div>
   </fieldset>
+  {% if values.compromised_key %}<div class="alert danger">This key is compromised. Only a fresh keypair may be used.</div>{% else %}
   <details><summary>Advanced: reuse an existing signer key</summary><div class="alert warning">Key reuse extends the exposure of the old key. Supply it only after an explicit policy decision.</div><label class="check"><input type="checkbox" name="reuse_existing_key" value="yes" data-reveal="reuse-options"> Reuse a supplied signer key</label><div id="reuse-options" class="conditional"><label>Existing encrypted signer key <textarea name="existing_signer_key" rows="7" autocomplete="off" spellcheck="false"></textarea></label><label>Existing signer-key passphrase <input type="password" name="existing_signer_passphrase" autocomplete="new-password"></label></div></details>
+  {% endif %}
   <button type="submit">{% if renewal %}Create replacement credential{% else %}Issue certificate{% endif %}</button>
 </form>
 {% endblock %}

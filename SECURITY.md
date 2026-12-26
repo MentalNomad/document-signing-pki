@@ -33,9 +33,9 @@ If a real private key may have been logged, written, cached, copied, or exposed:
 
 1. stop the service and preserve non-secret evidence;
 2. do not paste the suspect key into additional diagnostic tools;
-3. revoke the affected signer certificate immediately with the Issuing CA;
-4. publish and independently verify a new CRL at each configured location;
-5. replace the signer key and certificate;
+3. for a signer key, use **Key compromise** under the authorized incident procedure; review all unrevoked serials sharing the key, including renewals, and revoke them with the Issuing CA;
+4. distribute the updated CRL and independently verify its fingerprint, signature, dates and affected serials at each configured location; a local commit or successful rebuild is not proof of delivery;
+5. replace the affected signer credentials with fresh keys; never reuse the compromised key via another serial;
 6. if the Issuing CA key is affected, execute the separately approved offline CA replacement procedure;
 7. review logs and state using fingerprints and serials only;
 8. document scope, timestamps, recipients, and corrective controls.

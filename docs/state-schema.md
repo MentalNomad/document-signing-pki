@@ -30,9 +30,9 @@ The top-level document contains:
 - `ca_state`: Root and Issuing CA certificate IDs, next serials, next CRL numbers, and CRL validity periods;
 - `certificates`: public encodings and parsed/indexed metadata;
 - `crls`: current and historical public CRL encodings and metadata;
-- `revocations`: effective UTC date, standard reason, first publishing CRL number, and certificate ID;
+- `revocations`: effective UTC date, standard reason, first local CRL number containing the revocation, and certificate ID;
 - `next_ids`: monotonically increasing internal identifiers;
-- `publication_revision`: last state revision successfully written to the public tree.
+- `publication_revision`: last state revision successfully written to the local public tree, not evidence of delivery;
 - `continuity`: optional compatibility envelope containing the stable Root CA `pki_id` and a
   strictly increasing list of `{revision, semantic_sha256}` checkpoints. New saves retain the
   previous checkpoint and append the next authoritative state revision. `semantic_sha256` excludes
@@ -53,13 +53,15 @@ Each mutation:
 7. writes a uniquely named temporary snapshot in the state directory with mode `0600`;
 8. flushes the file, atomically replaces `state.json`, and flushes the directory;
 9. appends and flushes an allow-listed event to `audit.jsonl`;
-10. deterministically rebuilds public files and records their revision on the next mutation.
+10. rebuilds local public files and records their revision after a successful build.
 
 The same-filesystem atomic rename means readers observe either the old complete snapshot or the new complete snapshot, not a partial document. A public-rebuild failure does not erase a newly generated one-time private key response; it is reported prominently and can be corrected by rebuilding from state.
 
 ## Derived status and queries
 
-The inventory is intentionally small, so filtering and sorting occur in memory. `revoked` overrides time-based status. Otherwise status is `expired`, `expiring soon`, or `valid` from UTC validity bounds. Parse or chain failures are displayed as `malformed/unknown` and are never silently classified as valid.
+The inventory is intentionally small, so filtering and sorting occur in memory. `revoked` takes precedence. If another signer certificate with the same DER-encoded public key (SubjectPublicKeyInfo) has a `keyCompromise` entry, an unrevoked sibling has the derived status `compromised key`, not a newly recorded revocation. Otherwise status is `expired`, `expiring soon`, or `valid` from UTC validity bounds. Malformed records are rejected during validation or shown as `malformed/unknown`.
+
+Compromise is derived from existing signer certificates and revocations. No key registry, new state field or startup migration is required. The service's `publication_status()` returns `current` as a compatibility alias of `local_current`. The separate `remote_hosts` list describes configured destinations only; delivery and verification evidence is not stored.
 
 ## Audit file
 

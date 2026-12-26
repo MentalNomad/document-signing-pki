@@ -95,7 +95,7 @@ before installing other packages. This also replaces pip's bundled CA store.
 
 ## Public replication
 
-Mirror the complete `pki-public/` directory unchanged to the web root of each configured publication host. Confirm matching `SHA256SUMS` and matching hashes for the two `.cer` and two `.crl` files. Do not use a destructive synchronization option until administrators verify that the destination is dedicated exclusively to this PKI.
+Only distribute a verified release from a settled store. Never serve the working directory or mirror hidden backup entries. If either root contains `.maintenance-backup-*`, stop and follow [interrupted import recovery](rollout-rollback.md#interrupted-import-preserve-the-evidence). For an approved release, copy the public files unchanged to the web root of each configured host. Retrieve them independently and compare each host against the expected local hashes and CRL fingerprints. Do not use a destructive synchronization option until administrators verify that the destination is dedicated exclusively to this PKI.
 
 The Publication page compares the local public tree against authoritative state, including the
 current CRLs, certificate set, status data, and revision. A public bundle from an older revision is
@@ -120,6 +120,8 @@ Production publication verification and CRL reminders require a separately revie
 operational procedure or tool; this script is not that mechanism.
 
 ## Updates
+
+For an initialized PKI, follow the [rollout and rollback guide](rollout-rollback.md) first. Do not reset state or repeat setup.
 
 For the October 2026 public CA incident, see
 [CA trust maintenance](security-review.md#2026-10-21-ca-trust-maintenance).
